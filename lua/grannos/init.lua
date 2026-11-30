@@ -677,16 +677,10 @@ function M.open_driver_help(driver, opts)
     else
       local width  = math.floor(vim.o.columns * 0.8)
       local height = math.floor(vim.o.lines   * 0.8)
-      win = vim.api.nvim_open_win(buf, true, {
-        relative   = "editor",
-        width      = width,
-        height     = height,
-        row        = math.floor((vim.o.lines   - height) / 2),
-        col        = math.floor((vim.o.columns - width)  / 2),
-        style      = "minimal",
-        border     = "rounded",
-        title      = " " .. driver .. " ",
-        title_pos  = "center",
+      win = require("common.float").open(buf, {
+        width = width,
+        height = height,
+        title = " " .. driver .. " ",
       })
     end
     -- Set once the buffer is in its window: FileType handlers (markdown

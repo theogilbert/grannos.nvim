@@ -662,16 +662,10 @@ present_describe_float = function(lines, hl_rules, win_title)
     vim.api.nvim_buf_add_highlight(buf, ns, rule[1], rule[2], rule[3], rule[4])
   end
 
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative  = "editor",
-    row       = math.floor((vim.o.lines - height) / 2),
-    col       = math.floor((vim.o.columns - width)  / 2),
-    width     = width,
-    height    = height,
-    style     = "minimal",
-    border    = "rounded",
-    title     = " " .. win_title .. " ",
-    title_pos = "center",
+  local win = require("common.float").open(buf, {
+    width = width,
+    height = height,
+    title = " " .. win_title .. " ",
   })
   vim.api.nvim_set_option_value("cursorline", true, { win = win })
 

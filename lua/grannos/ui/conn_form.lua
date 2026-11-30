@@ -596,16 +596,10 @@ function M.open(opts)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
 
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative  = "editor",
-    row       = math.max(0, math.floor((vim.o.lines   - height - 2) / 2)),
-    col       = math.max(0, math.floor((vim.o.columns - width  - 2) / 2)),
-    width     = width,
-    height    = height,
-    style     = "minimal",
-    border    = "rounded",
-    title     = " " .. opts.title .. " ",
-    title_pos = "center",
+  local win = require("common.float").open(buf, {
+    width = width,
+    height = height,
+    title = " " .. opts.title .. " ",
   })
 
   f = {
