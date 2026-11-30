@@ -48,7 +48,6 @@ local segment_at_line           -- forward declaration; defined after render_seg
 local fetch_histogram           -- forward declaration; defined after render_table
 local toggle_histogram          -- forward declaration; defined after fetch_histogram
 local show_histogram_hover      -- forward declaration; defined after toggle_histogram
-local hide_column_at_cursor     -- forward declaration; defined after render_table
 local draw_auto_refresh         -- forward declaration; defined after rerun_query
 
 --- Return a copy of `rules` with every row shifted down by `offset` lines.
@@ -205,19 +204,6 @@ end
 --- @return table|nil
 local function win_buf_state()
   return win_buf_state_for(current_results_win())
-end
-
-
---- Scroll the results window left (direction < 0) or right (direction > 0) by one column.
---- @param direction integer  positive = right, negative = left
-local function scroll_columns(direction)
-  local win_id = vim.api.nvim_get_current_win()
-  local buf_state = win_buf_state_for(win_id)
-  if not buf_state or not buf_state.table_data then return end
-  -- A line that doesn't reach the new column (the row-count label, a blank
-  -- line, a message) can't hold the cursor: carry it onto the header row.
-  require("common.grid").scroll(win_id, buf_state.table_data.columns_width, direction,
-    { row = (buf_state.table_start or 2) + 1 })
 end
 
 
@@ -963,21 +949,6 @@ local function on_save_lob_to_disk(buf_state)
   end)
 end
 
---- Hide the column under the cursor (`x`) — pruning while looking at the data,
---- with no picker to go through. Saved like a picker selection, so it sticks;
---- the picker (`c`) is where a hidden column comes back. Single results only:
---- a batch view keeps every column.
---- @param buf_state table
-hide_column_at_cursor = function(buf_state)
-  if not buf_state.table_data or not buf_state.raw_columns then return end
-  local col_idx  = column_at_cursor(buf_state)
-  local col_name = col_idx and buf_state.vis_columns[col_idx]
-  if not col_name then return end
-  table.remove(buf_state.vis_columns, col_idx)
-  col_selection.save(buf_state.conn_key, buf_state.raw_columns, buf_state.vis_columns)
-  render_table(buf_state)
-end
-
 --- Show a condensed column-description hover float for the column under the cursor.
 --- Only available when the current results came from an explorer table preview
 --- (`buf_state.table_path` set); a no-op otherwise, since arbitrary query results have
@@ -1115,20 +1086,31 @@ local function get_or_create_buf_state(buf_key, buf_title)
     local win_id = vim.api.nvim_get_current_win()
     pcall(vim.api.nvim_win_close, win_id, true)
   end, { desc = "Close results window", silent = true })
-  buf:set_keymap("n", "L", function() scroll_columns(1)  end,
-    { desc = "Scroll right one column", silent = true })
-  buf:set_keymap("n", "H", function() scroll_columns(-1) end,
-    { desc = "Scroll left one column",  silent = true })
-  buf:set_keymap("n", "c", function()
-    if not buf_state.raw_columns then return end
-    col_picker.open(buf_state.raw_columns, buf_state.vis_columns, function(sel)
+  -- The keys every table answers (common.grid): L/H a column at a time,
+  -- x hide the column under the cursor, c the column picker.
+  local bindings = require("common.grid").bindings({
+    widths  = function() return buf_state.table_data and buf_state.table_data.columns_width end,
+    -- A line that doesn't reach the new column (the row-count label, a blank
+    -- line, a message) can't hold the cursor: carry it onto the header row.
+    row     = function() return (buf_state.table_start or 2) + 1 end,
+    -- Single results only: a batch view has no columns to hide, and keeps
+    -- every one.
+    column  = function()
+      local i = buf_state.raw_columns and column_at_cursor(buf_state)
+      return i and buf_state.vis_columns[i]
+    end,
+    all     = function() return buf_state.raw_columns end,
+    visible = function() return buf_state.vis_columns end,
+    set_visible = function(sel)
       buf_state.vis_columns = sel
       col_selection.save(buf_state.conn_key, buf_state.raw_columns, sel)
       render_table(buf_state)
-    end)
-  end, { desc = "Select displayed columns", silent = true })
-  buf:set_keymap("n", "x", function() hide_column_at_cursor(buf_state) end,
-    { desc = "Hide the column under the cursor", silent = true })
+    end,
+    picker  = col_picker.opts,
+  })
+  for _, b in ipairs(bindings) do
+    buf:set_keymap("n", b[1], b[2], { desc = b[3], silent = true })
+  end
   buf:set_keymap("n", "]", function()
     if not buf_state.raw_rows then return end
     local page_size   = config.options.results.page_size

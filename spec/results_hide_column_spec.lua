@@ -112,4 +112,19 @@ describe("results x hides the column under the cursor", function()
     assert.same({ "id", "name", "email" }, col_selection.load(KEY, COLS) or COLS)
     assert.is_truthy(header():find("name", 1, true))
   end)
+
+  it("c in a pane with no columns should open nothing", function()
+    -- A connection with no result yet: a pane of its own, still waiting.
+    results.set_conn_name("fresh\0sqlite\0g\0db", "Fresh", nil)
+    results.begin_batch(2)
+    local win
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):find("Fresh", 1, true) then win = w end
+    end
+    vim.api.nvim_set_current_win(win)
+    local before = #vim.api.nvim_tabpage_list_wins(0)
+    -- The mapping called rather than fed, so an error in it fails the spec.
+    vim.fn.maparg("c", "n", false, true).callback()
+    assert.equals(before, #vim.api.nvim_tabpage_list_wins(0))
+  end)
 end)
