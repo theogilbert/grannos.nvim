@@ -37,31 +37,6 @@ local function row_count()
   return #f.fields + (f.on_test and 1 or 0)
 end
 
---- Split `text` into pieces of at most `width` display columns, breaking at the
---- last space that fits and mid-word only when a single word is wider than `width`.
---- @param text  string
---- @param width integer
---- @return string[]
-local function wrap(text, width)
-  local out = {}
-  while vim.api.nvim_strwidth(text) > width do
-    local head = vim.fn.strcharpart(text, 0, width)
-    -- Shrink until it fits: a wide (e.g. CJK) character counts double.
-    while vim.api.nvim_strwidth(head) > width do
-      head = vim.fn.strcharpart(head, 0, vim.fn.strchars(head) - 1)
-    end
-    local cut = #head
-    if text:sub(cut + 1, cut + 1) ~= " " then
-      local space = head:match(".*() ")
-      if space and space > 1 then cut = space - 1 end
-    end
-    out[#out + 1] = (text:sub(1, cut):gsub("%s+$", ""))
-    text = text:sub(cut + 1):gsub("^%s+", "")
-  end
-  out[#out + 1] = text
-  return out
-end
-
 --- Append `text` as a ✗-prefixed message and return the 0-indexed row range it
 --- occupies, for the caller to highlight.
 ---
@@ -78,10 +53,8 @@ end
 local function append_message(lines, text)
   local first = #lines
   local width = math.max(20, (f.width or 60) - 4)  -- 4 = the "  ✗ " / "    " indent
-  for _, part in ipairs(vim.split(tostring(text), "\n", { plain = true })) do
-    for _, body in ipairs(wrap((part:gsub("\r$", "")), width)) do
-      lines[#lines + 1] = (#lines == first) and ("  \xE2\x9C\x97 " .. body) or ("    " .. body)
-    end
+  for _, body in ipairs(require("common.text").wrap(text, width)) do
+    lines[#lines + 1] = (#lines == first) and ("  \xE2\x9C\x97 " .. body) or ("    " .. body)
   end
   return first, #lines - 1
 end

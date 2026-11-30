@@ -42,19 +42,7 @@ local function cell_text(cell)
   return tostring(cell), nil
 end
 
---- Truncate `s` to `width` display columns, marking the cut with an ellipsis.
---- @param s     string
---- @param width integer
---- @return string
-local function truncate(s, width)
-  if vim.fn.strdisplaywidth(s) <= width then return s end
-  local out = ""
-  for _, ch in ipairs(vim.fn.split(s, [[\zs]])) do
-    if vim.fn.strdisplaywidth(out .. ch) > width - 1 then break end
-    out = out .. ch
-  end
-  return out .. "…"
-end
+local truncate = require("common.text").fit
 
 local fmt_escape = require("common.bar").escape
 
