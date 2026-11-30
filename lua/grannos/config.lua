@@ -100,7 +100,10 @@ M.options = {}
 --- Merge user options into defaults and populate path fields that require runtime evaluation.
 --- @param user_opts table|nil
 function M.setup(user_opts)
-  M.options = vim.tbl_deep_extend("force", M.defaults, user_opts or {})
+  M.options = require("common.config").merge(vim.deepcopy(M.defaults), user_opts, {
+    name     = "grannos",
+    optional = { "connections_file", "queries_dir" },
+  })
   if not M.options.connections_file then
     M.options.connections_file = default_connections_file()
   end
