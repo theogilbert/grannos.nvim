@@ -94,7 +94,6 @@ function M.close_panels(wins, quit)
   for _, opt in ipairs(PANEL_OPTIONS) do
     vim.api.nvim_set_option_value(opt, vim.api.nvim_get_option_value(opt, { scope = "global" }), { win = keep, scope = "local" })
   end
-  vim.api.nvim_win_set_hl_ns(keep, 0)
 end
 
 return M

@@ -108,14 +108,15 @@ local function statement_cursor_hl()
   return { bg = blend(normal.bg, STATEMENT_TINT, STATEMENT_BLEND), default = true }
 end
 
---- Create namespaces and define all highlight groups; re-called on ColorScheme.
+--- Create the extmark namespaces and define all highlight groups; re-called
+--- on ColorScheme. Every group is global and `default`, so a user's own `:hi`
+--- (or a colorscheme that knows grannos) wins over these.
 local function setup_highlights()
   M.NS_ID            = vim.api.nvim_create_namespace("GrannosNs")
   M.TRUNCATION_NS_ID = vim.api.nvim_create_namespace("GrannosTruncationNs")
   for group, opts in pairs(build_highlights()) do
-    vim.api.nvim_set_hl(M.NS_ID, group, opts)
+    vim.api.nvim_set_hl(0, group, vim.tbl_extend("force", opts, { default = true }))
   end
-  -- Defined globally so it works in any buffer's extmarks; default = true allows user override.
   vim.api.nvim_set_hl(0, "GrannosConnection",          { fg = CONN_FG,    italic = true, default = true })
   vim.api.nvim_set_hl(0, "GrannosConnectionIdle",      { link = "DiagnosticWarn", default = true })
   vim.api.nvim_set_hl(0, "GrannosConnError",           { fg = ERROR_FG,   default = true })
@@ -140,9 +141,7 @@ local function setup_highlights()
   -- gutter uses for a running query, so the indicator is noticed at a glance
   -- rather than blending into the code it sits beside.
   vim.api.nvim_set_hl(0, "GrannosSymbolBusy",          { link = "GrannosQueryRunning", default = true })
-  -- Global (not NS_ID-scoped): applied via 'winhighlight' on windows that must
-  -- NOT be linked to NS_ID via nvim_win_set_hl_ns, since that takes precedence
-  -- over 'winhighlight' and would silently defeat it.
+  -- The connection form's field being edited, through 'winhighlight'.
   vim.api.nvim_set_hl(0, "GrannosConnFormEdit",        { bg = EDIT_BG,    default = true })
 end
 

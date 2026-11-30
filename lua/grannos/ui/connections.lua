@@ -7,7 +7,6 @@ local M = {}
 local Buffer      = require("grannos.buffer")
 local connections = require("grannos.connections")
 local config      = require("grannos.config")
-local hl          = require("grannos.hl")
 local window      = require("grannos.ui.window")
 local Spinner     = require("grannos.ui.spinner")
 local pick        = require("common.pick")
@@ -518,7 +517,6 @@ function M.open()
   if win ~= -1 then vim.api.nvim_win_close(win, true) return end
 
   local new_win = window.open_sidebar(state.buffer.buf_id, "right")
-  vim.api.nvim_win_set_hl_ns(new_win, hl.NS_ID)
 
   if needs_loading then
     state.panel_loading = Spinner.new(function()

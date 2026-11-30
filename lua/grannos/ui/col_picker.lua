@@ -1,6 +1,5 @@
 -- Floating column checklist for the results pane: common.columns in
 -- grannos's colours. See common.columns for its keys.
-local hl = require("grannos.hl")
 
 local M = {}
 
@@ -12,7 +11,6 @@ M.opts = {
   name   = "grannos",
   hl     = { shown = "GrannosColumnShown", hidden = "GrannosColumnHidden" },
   ns     = ns_id,
-  win_ns = hl.NS_ID,
 }
 
 --- Open the column picker.

@@ -275,7 +275,6 @@ function M.open(conn_id, path, title, conn_key)
   vim.cmd("tabnew")
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, buf)
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
 
   vim.keymap.set("n", "q", function() pcall(vim.cmd, "tabclose") end,
     { buffer = buf, silent = true, nowait = true })

@@ -98,7 +98,6 @@ function M.open(conn_key, conn)
   })
   vim.api.nvim_set_option_value("number", false, { win = sql_win })
   vim.api.nvim_set_option_value("wrap",   false, { win = sql_win })
-  vim.api.nvim_win_set_hl_ns(sql_win, hl.NS_ID)
 
   -- Results window (bottom-right). Top border overlaps sql_win's bottom border row.
   -- Window at row=R, height=H → bottom border at R+H+1. So res_win row = start_row+sql_h+1.
@@ -116,7 +115,6 @@ function M.open(conn_key, conn)
   })
   vim.api.nvim_set_option_value("number", false, { win = res_win })
   vim.api.nvim_set_option_value("wrap",   false, { win = res_win })
-  vim.api.nvim_win_set_hl_ns(res_win, hl.NS_ID)
 
   --- Write `lines` to `buf`, flattening any embedded newlines.
   --- @param buf   integer

@@ -250,7 +250,6 @@ function M.open_search_list(opts)
   })
   vim.api.nvim_set_option_value("number", false, { win = input_win })
   vim.api.nvim_set_option_value("wrap",   false, { win = input_win })
-  vim.api.nvim_win_set_hl_ns(input_win, hl.NS_ID)
 
   local list_win = vim.api.nvim_open_win(list_buf, false, {
     relative  = "editor",
@@ -264,7 +263,6 @@ function M.open_search_list(opts)
   vim.api.nvim_set_option_value("cursorline", true,  { win = list_win })
   vim.api.nvim_set_option_value("number",     false, { win = list_win })
   vim.api.nvim_set_option_value("wrap",       false, { win = list_win })
-  vim.api.nvim_win_set_hl_ns(list_win, hl.NS_ID)
 
   local all_wins     = { input_win, list_win }
   local all_wins_set = { [input_win] = true, [list_win] = true }
@@ -620,7 +618,6 @@ function M.open_searchable_two_pane(opts)
     footer     = " Press <C-h> for help ",
     footer_pos = "right",
   })
-  vim.api.nvim_win_set_hl_ns(rwin, hl.NS_ID)
   vim.api.nvim_set_option_value("wrap", false, { win = rwin })
 
   local current_item  -- the item currently synced into the right pane, for "r" to refresh
@@ -782,7 +779,6 @@ function M.open_single(opts)
     title     = base_title,
     title_pos = "center",
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   vim.api.nvim_set_option_value("wrap", false, { win = win })
 
   --- Close the single-item float and return the user where they came from.

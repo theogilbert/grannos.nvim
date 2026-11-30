@@ -13,7 +13,6 @@
 -- It shows every column of the row by default; `a` toggles to the columns the
 -- results pane displays (its column selection) and back.
 local pane   = require("grannos.ui.detail_pane")
-local hl     = require("grannos.hl")
 local Buffer = require("grannos.buffer")
 
 local M = {}
@@ -206,7 +205,6 @@ function M.open(columns, row, title, selected)
     title     = win_title,
     title_pos = "center",
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   local wo = vim.wo[win]
   wo.wrap         = true
   wo.linebreak    = true

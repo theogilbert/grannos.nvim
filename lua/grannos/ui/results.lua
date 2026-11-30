@@ -255,7 +255,6 @@ local function configure_win_chrome(win_id)
   vim.api.nvim_set_option_value("winfixheight", true,  { win = win_id, scope = "local" })
   vim.api.nvim_set_option_value("winfixwidth",  true,  { win = win_id, scope = "local" })
   vim.api.nvim_set_option_value("wrap",         false, { win = win_id, scope = "local" })
-  vim.api.nvim_win_set_hl_ns(win_id, hl.NS_ID)
 end
 
 --- Ensure chrome, scroll tracking, and close-cleanup are wired up for any window

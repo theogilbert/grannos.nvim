@@ -7,7 +7,6 @@ local M = {}
 
 local pane      = require("grannos.ui.detail_pane")
 local table_fmt = require("grannos.table")
-local hl        = require("grannos.hl")
 local notify = require("grannos.notify")
 local ICON      = "󰋼 "
 
@@ -236,7 +235,6 @@ function M.open(details, title, conn_id, group_path)
     title     = base_title,
     title_pos = "center",
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   vim.api.nvim_set_option_value("wrap", false, { win = win })
 
   local function close() pcall(vim.api.nvim_win_close, win, true) end

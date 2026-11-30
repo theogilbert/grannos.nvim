@@ -219,9 +219,6 @@ local function open_text_overlay(field)
   vim.wo[win].wrap = false
   -- Tint the background so the row reads as actively editable/in insert mode,
   -- since the overlay otherwise has no border to set it apart from the form.
-  -- Deliberately NOT linked to hl.NS_ID here (unlike the form/dropdown
-  -- windows): nvim_win_set_hl_ns takes precedence over 'winhighlight' and
-  -- would silently defeat this tint, so GrannosConnFormEdit is a global group.
   vim.wo[win].winhl = "Normal:GrannosConnFormEdit,NormalNC:GrannosConnFormEdit"
 
   if field.kind == "secret" then
@@ -382,7 +379,6 @@ local function open_dropdown(field)
     border    = "rounded",
     zindex    = 60,
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   vim.api.nvim_set_option_value("cursorline", true, { win = win })
 
   --- Close the dropdown only (the parent form stays open).
@@ -465,7 +461,6 @@ local function open_multichoice(field)
     footer_pos = "center",
     zindex    = 60,
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   vim.api.nvim_set_option_value("cursorline", true, { win = win })
 
   --- Close the checklist only (the parent form stays open).
@@ -639,7 +634,6 @@ function M.open(opts)
     title     = " " .. opts.title .. " ",
     title_pos = "center",
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
 
   f = {
     buf         = buf,

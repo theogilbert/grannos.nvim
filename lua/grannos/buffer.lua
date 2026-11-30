@@ -74,7 +74,6 @@ function Buffer.render_help_float(keymaps)
     title  = " keymaps ",
     close  = { "g?", "<C-h>" },
     hl     = { head = "GrannosHeaderRow" },
-    win_ns = hl.NS_ID,
     -- Above any of the plugin's own floats (detail_pane's list window uses
     -- zindex=51 for its stitched-border trick).
     zindex = 200,

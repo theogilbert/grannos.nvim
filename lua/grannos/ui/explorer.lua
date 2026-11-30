@@ -6,7 +6,6 @@ local Buffer         = require("grannos.buffer")
 local client         = require("grannos.client")
 local config         = require("grannos.config")
 local content_buffer = require("grannos.ui.content_buffer")
-local hl             = require("grannos.hl")
 local pane           = require("grannos.ui.detail_pane")
 local results        = require("grannos.ui.results")
 local window         = require("grannos.ui.window")
@@ -674,7 +673,6 @@ present_describe_float = function(lines, hl_rules, win_title)
     title     = " " .. win_title .. " ",
     title_pos = "center",
   })
-  vim.api.nvim_win_set_hl_ns(win, hl.NS_ID)
   vim.api.nvim_set_option_value("cursorline", true, { win = win })
 
   --- Close the float and put the user back where they opened it from.
