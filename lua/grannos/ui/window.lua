@@ -11,27 +11,22 @@ local SIDEBAR_WIDTH = 35
 --- @param host integer|nil  window to split
 --- @return integer winid  the newly created (and focused) window
 function M.open_sidebar(buf, side, host)
-  local win
-  if host then
-    win = vim.api.nvim_open_win(buf, true, { split = side, win = host, width = SIDEBAR_WIDTH })
-  else
-    local anchor = side == "left" and "topleft" or "botright"
-    vim.cmd(anchor .. " " .. SIDEBAR_WIDTH .. "vsplit")
-    win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(win, buf)
-  end
-  vim.api.nvim_set_option_value("number",     false,   { win = win, scope = "local" })
-  vim.api.nvim_set_option_value("signcolumn", "no",    { win = win, scope = "local" })
-  vim.api.nvim_set_option_value("fillchars",  "eob: ", { win = win, scope = "local" })
-  vim.api.nvim_set_option_value("wrap",       false,   { win = win, scope = "local" })
-  vim.api.nvim_set_option_value("winfixwidth", true,  { win = win, scope = "local" })
-  return win
+  return require("common.pane").open({
+    buf   = buf,
+    side  = side,
+    size  = SIDEBAR_WIDTH,
+    edge  = host and "window" or "editor",
+    from  = host,
+    enter = true,
+    wo    = { fillchars = "eob: ", winfixheight = false },
+  })
 end
 
 -- Window-local options a grannos panel overrides, restored to their global
 -- values when a panel window is turned back into an ordinary one.
 local PANEL_OPTIONS = {
-  "number", "signcolumn", "fillchars", "wrap", "winfixwidth", "winfixheight", "winbar", "cursorline",
+  "number", "relativenumber", "signcolumn", "foldcolumn", "fillchars", "list", "spell", "wrap",
+  "winfixwidth", "winfixheight", "winbar", "cursorline",
 }
 
 --- Whether `buf` is one of grannos' own panel buffers.
