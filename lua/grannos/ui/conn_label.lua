@@ -68,7 +68,7 @@ function M.show(winid, name, idle)
   local prev  = get_winbar(winid)
   if is_label(prev) then prev = entry and entry.prev or vim.go.winbar end
   local hl = idle and "Idle#" or "#"
-  set_winbar(winid, PREFIX .. hl .. label_text(name, idle):gsub("%%", "%%%%"))
+  set_winbar(winid, PREFIX .. hl .. require("common.bar").escape(label_text(name, idle)))
   labels[winid] = { name = name, idle = idle or nil, prev = prev }
 end
 

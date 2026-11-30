@@ -56,12 +56,7 @@ local function truncate(s, width)
   return out .. "…"
 end
 
---- Escape `%` for a statusline-format string.
---- @param s string
---- @return string
-local function fmt_escape(s)
-  return (s:gsub("%%", "%%%%"))
-end
+local fmt_escape = require("common.bar").escape
 
 --- Lay one row out as buffer lines (the values) and the statuscolumn cell
 --- beside each line (the names and borders).

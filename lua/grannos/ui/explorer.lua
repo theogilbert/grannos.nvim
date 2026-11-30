@@ -1148,8 +1148,7 @@ function M.open(conn_id, conn_name, driver, conn_key, driver_label)
   vim.api.nvim_set_current_win(win)
 
   if st.conn_label then
-    -- Escape % so statusline format doesn't misinterpret it.
-    local label = st.conn_label:gsub("%%", "%%%%")
+    local label = require("common.bar").escape(st.conn_label)
     vim.api.nvim_set_option_value("winbar",
       "%#GrannosHeaderRow#  " .. label, { win = win, scope = "local" })
   end
