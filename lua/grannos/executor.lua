@@ -207,18 +207,19 @@ local function check_confirm_writes(conn, bufnr, first_line, query, callback, un
   if not has_write then callback(true) return end
   if unattended then callback(false) return end
 
-  local choices = { "Abort", "Execute", "Always allow writes" }
-  vim.ui.select(choices, { prompt = "Write operation detected:" }, function(choice)
-    if not choice or choice == "Abort" then
-      notify.warn("execution aborted")
-      callback(false)
-    elseif choice == "Always allow writes" then
+  -- One key per answer (common.confirm), Abort first so a reflexive
+  -- <CR> runs nothing.
+  require("common.confirm").ask("Write operation detected: run it?", function(index)
+    if index == 2 then
+      callback(true)
+    elseif index == 3 then
       connections.set_allow_writes(conn.key)
       callback(true)
     else
-      callback(true)
+      notify.warn("execution aborted")
+      callback(false)
     end
-  end)
+  end, { choices = { "&Abort", "&Execute", "Always allow &writes" }, title = "grannos" })
 end
 
 --- Prompt for `query`'s parameters when it has any and `conn`'s driver takes
