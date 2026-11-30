@@ -370,7 +370,6 @@ local function open_hover_float(lines, title, border_hl, line_hl)
     marks        = marks,
     max_height   = vim.o.lines - 4,
     winhighlight = border_hl and ("FloatBorder:" .. border_hl) or nil,
-    events       = { "CursorMoved", "BufLeave" },
   })
 end
 

@@ -33,7 +33,6 @@ function M.open(lines, source_bufnr, opts)
     buf = source_bufnr,
     marks = marks,
     above = opts.above,
-    events = { "CursorMoved", "CursorMovedI", "BufLeave" },
   })
 end
 
