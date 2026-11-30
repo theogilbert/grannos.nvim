@@ -13,7 +13,8 @@ vim.opt.runtimepath:prepend(root)
 -- common.nvim, the UI library grannos is built on: where it was asked
 -- for (GRANNOS_COMMON), else a checkout beside this one -- the copy
 -- being worked on, when both are -- else whatever is installed, which
--- the runtimepath already holds.
+-- the runtimepath already holds. Prepended, like this tree: the
+-- installed copy is on the runtimepath already, and would win.
 local common = vim.env.GRANNOS_COMMON
 if not common then
   for _, dir in ipairs({ root .. "/../common.nvim", root .. "/../../common.nvim" }) do
@@ -23,4 +24,4 @@ if not common then
     end
   end
 end
-if common then vim.opt.runtimepath:append(common) end
+if common then vim.opt.runtimepath:prepend(common) end
