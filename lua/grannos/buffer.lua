@@ -71,7 +71,6 @@ function Buffer.render_help_float(keymaps)
     rows[#rows + 1] = { key = km.lhs, desc = km.desc, group = km.group }
   end
   return require("common.help").float(rows, {
-    at     = "cursor",
     title  = " keymaps ",
     close  = { "g?", "<C-h>" },
     hl     = { head = "GrannosHeaderRow" },
