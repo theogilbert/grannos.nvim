@@ -69,6 +69,14 @@ M.defaults = {
     max_label_scan = 5,
   },
 
+  -- Query log retention: entries are deleted, oldest first, once they are
+  -- older than max_age_days or the log as a whole outgrows max_size_mb,
+  -- whichever comes first. Each entry keeps at most `results.page_size` rows.
+  query_log = {
+    max_age_days = 180,
+    max_size_mb  = 1024,
+  },
+
   -- Results window options.
   results = {
     split     = "below",  -- "below" | "right"

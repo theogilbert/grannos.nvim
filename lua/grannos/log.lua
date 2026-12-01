@@ -10,7 +10,8 @@
 -- log (which only ever needs a preview) never has to parse a large result set.
 -- Result sets larger than that spill into a sibling {id}.rows.json file, which
 -- is only read lazily via M.load_rows when an entry is actually opened.
--- Day-directories older than 7 days are pruned automatically (5 s after startup).
+-- Entries past the `query_log` retention limits (age, total size) are pruned
+-- automatically 5 s after startup; see M.prune.
 local M = {}
 
 --- Row count above which a result set is truncated on disk/in-memory and
@@ -338,21 +339,73 @@ end
 
 -- ── Pruning ───────────────────────────────────────────────────────────────────
 
---- Delete log day-directories older than 7 days.
-local function prune_old_days()
+--- Return the entry id a log file belongs to ({id}.json or {id}.rows.json).
+--- @param path string
+--- @return string
+local function file_entry(path)
+  return (path:gsub("%.rows%.json$", ""):gsub("%.json$", ""))
+end
+
+--- Delete log entries past the retention limits in `query_log` options:
+--- whole day-directories older than max_age_days, then the oldest entries
+--- (ordered by day, then file mtime) until the log fits in max_size_mb.
+--- @param now integer|nil  current time, os.time() when nil
+function M.prune(now)
   local root = log_root()
   if vim.fn.isdirectory(root) == 0 then return end
-  -- Cutoff: midnight at the start of 7 days ago (inclusive of today = 8 slots, keeps 7 full days).
-  local cutoff = os.time() - 7 * 24 * 60 * 60
-  local cutoff_date = os.date("%Y-%m-%d", cutoff)
+  local opts        = options("query_log")
+  local cutoff_date = os.date("%Y-%m-%d", (now or os.time()) - opts.max_age_days * 24 * 60 * 60)
+  local max_bytes   = opts.max_size_mb * 1024 * 1024
+
+  local entries, by_id, total = {}, {}, 0
   for _, d in ipairs(vim.fn.glob(root .. "/*", false, true)) do
-    local name = vim.fn.fnamemodify(d, ":t")
-    if vim.fn.isdirectory(d) == 1 and name < cutoff_date then
-      vim.fn.delete(d, "rf")
+    local day = vim.fn.fnamemodify(d, ":t")
+    if vim.fn.isdirectory(d) == 1 then
+      if day < cutoff_date then
+        vim.fn.delete(d, "rf")
+      else
+        for _, path in ipairs(vim.fn.glob(d .. "/*/*.json", false, true)) do
+          local stat = vim.uv.fs_stat(path)
+          if stat then
+            local id = file_entry(path)
+            local e  = by_id[id]
+            if not e then
+              e = { day = day, mtime = 0, size = 0, files = {} }
+              by_id[id] = e
+              table.insert(entries, e)
+            end
+            e.size  = e.size + stat.size
+            e.mtime = math.max(e.mtime, stat.mtime.sec)
+            table.insert(e.files, path)
+            total = total + stat.size
+          end
+        end
+      end
+    end
+  end
+  if total <= max_bytes then return end
+
+  table.sort(entries, function(a, b)
+    if a.day ~= b.day then return a.day < b.day end
+    if a.mtime ~= b.mtime then return a.mtime < b.mtime end
+    return a.files[1] < b.files[1]
+  end)
+  for _, e in ipairs(entries) do
+    if total <= max_bytes then break end
+    for _, path in ipairs(e.files) do vim.fn.delete(path) end
+    total = total - e.size
+  end
+
+  -- Drop the directories that emptied, except today's, which M.update
+  -- writes into without creating it.
+  for _, d in ipairs(vim.fn.glob(root .. "/*", false, true)) do
+    if vim.fn.fnamemodify(d, ":t") ~= today then
+      for _, sub in ipairs(vim.fn.glob(d .. "/*", false, true)) do vim.fn.delete(sub, "d") end
+      vim.fn.delete(d, "d")
     end
   end
 end
 
-vim.defer_fn(prune_old_days, 5000)
+vim.defer_fn(function() M.prune() end, 5000)
 
 return M

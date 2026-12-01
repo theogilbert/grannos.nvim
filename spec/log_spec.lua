@@ -50,4 +50,58 @@ describe("grannos.log", function()
     assert.equals(3, e.rows_returned)
     assert.equals(3, e.rows_total)
   end)
+
+  describe("prune", function()
+    local now = os.time({ year = 2026, month = 12, day = 1, hour = 12 })
+
+    --- Write a `size`-byte entry file under `day` with mtime `mtime`.
+    --- @param day   string  YYYY-MM-DD
+    --- @param name  string  file name, e.g. "a.json"
+    --- @param size  integer
+    --- @param mtime integer
+    --- @return string  the file's path
+    local function write(day, name, size, mtime)
+      local dir = root .. "/" .. day .. "/conn"
+      vim.fn.mkdir(dir, "p")
+      local path = dir .. "/" .. name
+      local f = assert(io.open(path, "w"))
+      f:write(string.rep("x", size))
+      f:close()
+      vim.uv.fs_utime(path, mtime, mtime)
+      return path
+    end
+
+    local exists = function(path) return vim.uv.fs_stat(path) ~= nil end
+
+    it("deletes days older than max_age_days", function()
+      config.setup({ query_log = { max_age_days = 30 } })
+      local old   = write("2026-10-01", "a.json", 10, now)
+      local fresh = write("2026-11-20", "b.json", 10, now)
+      log.prune(now)
+      assert.is_false(exists(old))
+      assert.is_false(exists(root .. "/2026-10-01"))
+      assert.is_true(exists(fresh))
+    end)
+
+    it("deletes the oldest entries until the log fits in max_size_mb", function()
+      config.setup({ query_log = { max_size_mb = 1500 / (1024 * 1024) } })
+      local a      = write("2026-11-28", "a.json", 1000, now)
+      local a_rows = write("2026-11-28", "a.rows.json", 500, now)
+      local b      = write("2026-11-29", "b.json", 1000, now - 10)
+      local c      = write("2026-11-29", "c.json", 1000, now)
+      log.prune(now)
+      assert.is_false(exists(a))
+      assert.is_false(exists(a_rows))
+      assert.is_false(exists(root .. "/2026-11-28"))
+      assert.is_false(exists(b))
+      assert.is_true(exists(c))
+    end)
+
+    it("leaves a log within both limits alone", function()
+      config.setup({})
+      local a = write("2026-11-28", "a.json", 1000, now)
+      log.prune(now)
+      assert.is_true(exists(a))
+    end)
+  end)
 end)

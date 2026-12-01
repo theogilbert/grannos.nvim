@@ -89,6 +89,13 @@ require("grannos").setup({
     goto_symbol_key = "<C-]>",
   },
 
+  -- Query log retention: the oldest entries are deleted once they are older
+  -- than max_age_days or the log outgrows max_size_mb, whichever comes first.
+  query_log = {
+    max_age_days = 180,
+    max_size_mb  = 1024,
+  },
+
   -- Results window appearance.
   results = {
     split     = "below",  -- "below" | "right"
@@ -204,6 +211,8 @@ The log opens as a floating four-panel UI:
 | `<CR>` (in list) | Close the log, jump to the source line, and restore the result in the results window |
 | `/` | Return to the search input |
 | `q` / `<Esc>` (in list) | Close the log |
+
+Each entry keeps at most one results page of rows (`results.page_size`, 500 by default), so restoring a large result shows e.g. `500 returned · 10000 matched`. Entries are deleted oldest first once they pass `query_log.max_age_days` (180) or the log as a whole passes `query_log.max_size_mb` (1024), whichever comes first; pruning runs shortly after startup.
 
 Status indicators in the list:
 
