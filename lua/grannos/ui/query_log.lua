@@ -29,8 +29,11 @@ local function format_entry_line(entry, content_w)
   local status  = entry.status == "error"   and "✗ "
                or entry.status == "running" and "… "
                or "  "
-  -- Entries are kept for a rolling 7-day window, so the year is never ambiguous.
-  local time_s  = os.date("%m-%d %H:%M:%S", entry.timestamp)
+  -- The log spans months: an entry from another year trades its seconds for
+  -- the year, keeping the column the same width.
+  local time_s  = os.date("%Y", entry.timestamp) == os.date("%Y")
+      and os.date("%m-%d %H:%M:%S", entry.timestamp)
+      or  os.date("%y-%m-%d %H:%M", entry.timestamp)
   local line_s  = ("ln:%-4d"):format((entry.source_line or 0) + 1)
   local prefix  = status .. time_s .. "  " .. line_s .. "  "
   local sql_one = vim.trim(entry.sql:gsub("%s+", " "))
@@ -173,10 +176,9 @@ function M.open(conn_key, conn)
       res_rules = { { higroup = "GrannosRowCount", start = { 0, 0 }, finish = { 0, -1 } } }
 
     elseif entry.status == "success" then
-      -- Browsing only ever needs a preview; entry.rows is always capped at
-      -- log.PREVIEW_ROWS (100), so this never triggers a read of the
-      -- (possibly large) spillover file for truncated entries.
-      local rows     = entry.rows or {}
+      -- Reads the entry's row file (at most one results page) the first
+      -- time it is highlighted; the listing itself never loads rows.
+      local rows     = log.load_rows(entry)
       local cols     = entry.columns or {}
       local rows_ret = entry.rows_returned or #rows
       local rows_tot = entry.rows_total    or rows_ret
@@ -287,8 +289,6 @@ function M.open(conn_key, conn)
       local ft = (entry.bufnr and vim.api.nvim_buf_is_valid(entry.bufnr)) and vim.bo[entry.bufnr].filetype or ""
       results_ui.set_query(entry.sql, ft, entry.bufnr, entry.source_line, query_params.values_of(entry.params))
       if entry.status == "success" then
-        -- Opening an entry (as opposed to browsing it) needs the full result
-        -- set; this lazily reads the spillover file for truncated entries.
         local rows = log.load_rows(entry)
         results_ui.show_results(
           entry.columns or {}, rows, entry.rows_returned, entry.rows_total, entry.duration_ms)

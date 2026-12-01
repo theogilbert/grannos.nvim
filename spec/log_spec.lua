@@ -51,6 +51,55 @@ describe("grannos.log", function()
     assert.equals(3, e.rows_total)
   end)
 
+  describe("loading from disk", function()
+    --- Write entry `e` as JSON in `day`'s directory for connection "k".
+    --- @param day  string  YYYY-MM-DD
+    --- @param e    table
+    --- @param rows table[]|nil  written to the entry's row file when given
+    local function write_entry(day, e, rows)
+      local dir = root .. "/" .. day .. "/" .. vim.fn.sha256("k"):sub(1, 16)
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ vim.json.encode(e) }, dir .. "/" .. e.id .. ".json")
+      if rows then vim.fn.writefile({ vim.json.encode(rows) }, dir .. "/" .. e.id .. ".rows.json") end
+    end
+
+    it("lists entries from every retained day, newest first", function()
+      write_entry("2026-06-01", { id = "2026-06-01_1_0001", conn_key = "k", timestamp = 100, sql = "old", status = "running" })
+      write_entry("2026-11-30", { id = "2026-11-30_1_0001", conn_key = "k", timestamp = 200, sql = "new", status = "running" })
+      local sqls = vim.tbl_map(function(e) return e.sql end, log.entries("k"))
+      assert.same({ "new", "old" }, sqls)
+    end)
+
+    it("reads an entry's rows only when they are asked for", function()
+      write_entry("2026-11-30", { id = "2026-11-30_1_0001", conn_key = "k", timestamp = 1,
+        sql = "q", status = "success", columns = { "n" } }, rows(3))
+      local e = log.entries("k")[1]
+      assert.is_nil(e.rows)
+      assert.same(rows(3), log.load_rows(e))
+    end)
+
+    it("reads back a result logged in an earlier session", function()
+      local id = log.add("k", nil, 0, "select 1")
+      log.update("k", id, { columns = { "n" }, rows = rows(3), rows_returned = 3, rows_total = 3 })
+      log._set_root(root)
+      local e = log.entries("k")[1]
+      assert.equals("select 1", e.sql)
+      assert.same(rows(3), log.load_rows(e))
+    end)
+
+    it("reads the rows an older entry kept inline", function()
+      write_entry("2026-11-30", { id = "2026-11-30_1_0001", conn_key = "k", timestamp = 1,
+        sql = "q", status = "success", columns = { "n" }, rows = rows(2) })
+      assert.same(rows(2), log.load_rows(log.entries("k")[1]))
+    end)
+
+    it("reads the full rows of an older entry that spilled them", function()
+      write_entry("2026-11-30", { id = "2026-11-30_1_0001", conn_key = "k", timestamp = 1,
+        sql = "q", status = "success", columns = { "n" }, rows = rows(2), rows_truncated = true }, rows(4))
+      assert.same(rows(4), log.load_rows(log.entries("k")[1]))
+    end)
+  end)
+
   describe("prune", function()
     local now = os.time({ year = 2026, month = 12, day = 1, hour = 12 })
 

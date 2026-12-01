@@ -6,18 +6,14 @@
 -- A result is logged up to one results page (`results.page_size` rows); the
 -- entry's rows_returned counts what was logged, its rows_total what the query
 -- returned, so a restored result reads "500 returned · 10000 matched".
--- Rows up to PREVIEW_ROWS are stored inline in the entry file, so browsing the
--- log (which only ever needs a preview) never has to parse a large result set.
--- Result sets larger than that spill into a sibling {id}.rows.json file, which
--- is only read lazily via M.load_rows when an entry is actually opened.
+-- The rows live in a sibling {id}.rows.json file, read only when an entry is
+-- previewed or opened (M.load_rows), so listing months of history parses
+-- nothing but each query's metadata. Entries written before that kept up to
+-- 100 rows inline, flagging rows_truncated when the rest spilled to the file.
+-- The log lists every retained day, not just today.
 -- Entries past the `query_log` retention limits (age, total size) are pruned
 -- automatically 5 s after startup; see M.prune.
 local M = {}
-
---- Row count above which a result set is truncated on disk/in-memory and
---- spilled into a lazily-loaded sibling file. See M.load_rows.
-M.PREVIEW_ROWS = 100
-local PREVIEW_ROWS = M.PREVIEW_ROWS
 
 local today = os.date("%Y-%m-%d")
 local pid   = tostring(vim.fn.getpid())
@@ -27,19 +23,6 @@ local state = {
   logs   = {},  -- [conn_key] = { entry, ... }  oldest→newest
   loaded = {},  -- [conn_key] = true once disk has been merged
 }
-
--- Full row sets for truncated entries, keyed by "conn_key\0id". Populated
--- immediately for entries executed this session, or lazily on first
--- M.load_rows call for entries merged in from disk.
-local full_rows_cache = {}
-
---- Build the full_rows_cache key for a given entry.
---- @param conn_key string
---- @param id       string
---- @return string
-local function cache_key(conn_key, id)
-  return conn_key .. "\0" .. id
-end
 
 --- Return the `section` table of grannos options, or its defaults before setup().
 --- @param section string
@@ -64,21 +47,24 @@ end
 --- @param dir string|nil  nil restores the default
 function M._set_root(dir)
   root_override = dir
-  state.logs, state.loaded, full_rows_cache = {}, {}, {}
+  state.logs, state.loaded = {}, {}
 end
 
---- Return today's log directory.
---- @return string
-local function day_dir()
-  return log_root() .. "/" .. today
-end
-
---- Return the per-connection subdirectory for `conn_key` (uses a SHA-256 prefix for safety).
+--- Return the directory name for `conn_key`: a SHA-256 prefix, since the key
+--- may hold NUL and other filesystem-unsafe bytes.
 --- @param conn_key string
 --- @return string
-local function conn_subdir(conn_key)
-  -- conn_key may contain NUL and other filesystem-unsafe bytes; use a short hash.
-  return day_dir() .. "/" .. vim.fn.sha256(conn_key):sub(1, 16)
+local function conn_hash(conn_key)
+  return vim.fn.sha256(conn_key):sub(1, 16)
+end
+
+--- Return the directory holding entry `id` of `conn_key`: its day (the id's
+--- "YYYY-MM-DD" prefix), then the connection's hash.
+--- @param conn_key string
+--- @param id       string
+--- @return string
+local function entry_dir(conn_key, id)
+  return log_root() .. "/" .. id:sub(1, 10) .. "/" .. conn_hash(conn_key)
 end
 
 --- Return the path for a single log entry JSON file.
@@ -86,15 +72,15 @@ end
 --- @param id       string
 --- @return string
 local function entry_path(conn_key, id)
-  return conn_subdir(conn_key) .. "/" .. id .. ".json"
+  return entry_dir(conn_key, id) .. "/" .. id .. ".json"
 end
 
---- Return the path for a truncated entry's full-row spillover file.
+--- Return the path for an entry's row file.
 --- @param conn_key string
 --- @param id       string
 --- @return string
 local function rows_path(conn_key, id)
-  return conn_subdir(conn_key) .. "/" .. id .. ".rows.json"
+  return entry_dir(conn_key, id) .. "/" .. id .. ".rows.json"
 end
 
 --- Generate a new unique entry id: "{today}_{pid}_{seq}".
@@ -106,24 +92,21 @@ end
 
 -- ── Disk helpers ──────────────────────────────────────────────────────────────
 
---- Serialise `e` (minus the session-local bufnr field) to its JSON file.
---- When `e.rows_truncated` is set, the full row set (held in full_rows_cache)
---- is written to the sibling spillover file instead of inline.
---- @param e table  log entry
-local function write_entry(e)
+--- Serialise `e` to its JSON file, minus the session-local bufnr and the
+--- rows, which go to the row file when `rows` is given.
+--- @param e    table         log entry
+--- @param rows table[]|nil   result rows to write alongside it
+local function write_entry(e, rows)
   local out = {}
   for k, v in pairs(e) do
-    if k ~= "bufnr" then out[k] = v end  -- bufnr is session-local
+    if k ~= "bufnr" and k ~= "rows" then out[k] = v end
   end
 
-  if e.rows_truncated then
-    local full = full_rows_cache[cache_key(e.conn_key, e.id)]
-    if full then
-      local f = io.open(rows_path(e.conn_key, e.id), "w")
-      if f then
-        f:write(vim.json.encode(full))
-        f:close()
-      end
+  if rows then
+    local f = io.open(rows_path(e.conn_key, e.id), "w")
+    if f then
+      f:write(vim.json.encode(rows))
+      f:close()
     end
   end
 
@@ -134,20 +117,18 @@ local function write_entry(e)
   end
 end
 
---- Merge today's on-disk entries into state.logs[conn_key].
+--- Merge every retained day's on-disk entries into state.logs[conn_key].
 --- Only runs once per conn_key per session.
 --- @param conn_key string
 local function ensure_loaded(conn_key)
   if state.loaded[conn_key] then return end
   state.loaded[conn_key] = true
 
-  local dir = conn_subdir(conn_key)
-  if vim.fn.isdirectory(dir) == 0 then return end
-
   local disk = {}
-  for _, path in ipairs(vim.fn.glob(dir .. "/*.json", false, true)) do
-    -- Spillover row files ({id}.rows.json) also match "*.json"; skip them,
-    -- they're only ever read on demand by M.load_rows.
+  local glob = log_root() .. "/*/" .. conn_hash(conn_key) .. "/*.json"
+  for _, path in ipairs(vim.fn.glob(glob, false, true)) do
+    -- Row files ({id}.rows.json) also match "*.json"; skip them, they're
+    -- only ever read on demand by M.load_rows.
     if not path:match("%.rows%.json$") then
       local f = io.open(path, "r")
       if f then
@@ -231,7 +212,7 @@ function M.add(conn_key, bufnr, source_line, sql, params)
   }
   if not state.logs[conn_key] then state.logs[conn_key] = {} end
   table.insert(state.logs[conn_key], entry)
-  vim.fn.mkdir(conn_subdir(conn_key), "p")
+  vim.fn.mkdir(entry_dir(conn_key, id), "p")
   write_entry(entry)
   return id
 end
@@ -266,16 +247,10 @@ function M.update(conn_key, id, result)
           rows            = vim.list_slice(rows, 1, max_rows)
           e.rows_returned = #rows
         end
-        if #rows > PREVIEW_ROWS then
-          full_rows_cache[cache_key(conn_key, id)] = rows
-          e.rows           = vim.list_slice(rows, 1, PREVIEW_ROWS)
-          e.rows_truncated = true
-        else
-          e.rows           = rows
-          e.rows_truncated = nil
-        end
+        e.rows           = rows
+        e.rows_truncated = nil
       end
-      write_entry(e)
+      write_entry(e, e.status == "success" and e.rows or nil)
       break
     end
   end
@@ -311,20 +286,13 @@ function M.find_at(conn_key, bufnr, source_line)
   return nil
 end
 
---- Return the full row set for `entry`.
---- Untruncated entries already hold their full rows inline; truncated ones
---- (result sets over PREVIEW_ROWS) are read from their spillover file on
---- first call and cached in full_rows_cache thereafter. Only call this when
---- an entry is actually being opened — for browsing/preview use `entry.rows`
---- directly, which is always capped at PREVIEW_ROWS.
+--- Return the rows logged for `entry`, reading its row file on first call
+--- for an entry loaded from disk and keeping them on the entry thereafter.
 --- @param entry table
 --- @return table[]
 function M.load_rows(entry)
-  if not entry.rows_truncated then return entry.rows or {} end
-
-  local key    = cache_key(entry.conn_key, entry.id)
-  local cached = full_rows_cache[key]
-  if cached then return cached end
+  if entry.rows and not entry.rows_truncated then return entry.rows end
+  if entry.status ~= "success" then return {} end
 
   local f = io.open(rows_path(entry.conn_key, entry.id), "r")
   if not f then return entry.rows or {} end
@@ -333,7 +301,7 @@ function M.load_rows(entry)
   local ok, rows = pcall(vim.json.decode, raw)
   if not ok or type(rows) ~= "table" then return entry.rows or {} end
 
-  full_rows_cache[key] = rows
+  entry.rows, entry.rows_truncated = rows, nil
   return rows
 end
 
