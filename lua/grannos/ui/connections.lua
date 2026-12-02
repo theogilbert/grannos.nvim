@@ -118,19 +118,6 @@ local function build(server, server_data, active_set)
   return lines, line_map, hl_rules, extra_rules
 end
 
-local FOOTER = "Press g? in any pane for help"
-
---- Append blank padding and the help footer to `lines` so it fills the panel height.
---- @param lines string[]
-local function append_footer(lines)
-  local win        = state.buffer and vim.fn.bufwinid(state.buffer.buf_id) or -1
-  local win_height = win ~= -1 and vim.api.nvim_win_get_height(win) or 0
-  local padding    = math.max(0, win_height - #lines - 2)
-  for _ = 1, padding do table.insert(lines, "") end
-  table.insert(lines, "")
-  table.insert(lines, FOOTER)
-end
-
 --- Rebuild and redisplay the connections panel buffer.
 local function refresh()
   if state.panel_loading then return end
@@ -147,7 +134,6 @@ local function refresh()
   state.line_map = line_map
 
   if #lines == 0 then lines = { "(no saved connections)" } end
-  append_footer(lines)
   state.buffer:set_content(lines)
 
   local rules = {}
@@ -155,7 +141,6 @@ local function refresh()
     table.insert(rules, { higroup = group, start = { lnum - 1, 0 }, finish = { lnum - 1, -1 } })
   end
   vim.list_extend(rules, extra_rules)
-  table.insert(rules, { higroup = "GrannosHelp", start = { #lines - 1, 0 }, finish = { #lines - 1, -1 } })
   state.buffer:apply_highlight(rules)
 end
 
