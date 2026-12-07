@@ -409,6 +409,34 @@ Each path is ready to pass straight back to [`explore.describe`](#exploredescrib
 
 ---
 
+### `explore.symbols`
+
+Lists every searchable node of a connection at once, for a client that filters them by name as the user types. (Added in protocol `1.4`.)
+
+**params**
+
+| Field           | Type   | Description         |
+|-----------------|--------|---------------------|
+| `connection_id` | string | Connection to query |
+
+**result**
+
+| Field       | Type                                  | Description |
+|-------------|---------------------------------------|-------------|
+| `symbols`   | array of [ExploreSymbol](#exploresymbol) | The connection's entities (tables and views, collections, indices, labels, metrics, …) first, then their fields (columns, mapping fields, properties) where the driver can list them without a query per entity — MongoDB fields and Prometheus labels are left out |
+| `truncated` | boolean                               | Whether the list was cut short for size; fields are dropped first |
+
+The server caches the list per connection, on disk; any `explore.list` with `reset_cache` drops it. Empty for a driver with nothing to search (S3).
+
+**example**
+
+```json
+{"id":5,"method":"explore.symbols","params":{"connection_id":"0"}}
+{"id":5,"result":{"symbols":[{"path":["public","users"],"name":"public.users","type":"table"},{"path":["public","users","columns","email"],"name":"public.users.email","type":"column"}],"truncated":false},"error":null}
+```
+
+---
+
 ### `explore.describe`
 
 Returns detailed metadata about a specific node.
@@ -659,7 +687,6 @@ Each entry in the `capabilities.drivers` array:
 | `supports_writes` | boolean                          | Whether this driver's query language can express write operations. `false` for a genuinely read-only driver (e.g. Prometheus/PromQL) — clients should hide write-related connection settings (e.g. "always allow writes") for such drivers. Defaults to `true`. |
 | `languages` | array of [Language](#language)    | Query languages this driver supports. Empty when the driver has no language affinity. |
 | `supports_histogram` | boolean                  | Whether this driver answers [`execute.histogram`](#executehistogram). Clients should offer a documents-over-time view only where it is `true`. Defaults to `false`. |
-| `search_types` | array of strings          | Node kinds (see [the node-kind vocabulary](#exploreitem)) a search by name alone looks for: the driver's entities, such as `table` (which covers views too), `collection` or `metric`, each one a `type` its [`explore.find`](#explorefind) resolves. Fields are left out, being too broad to search across every entity. Empty when the driver has nothing to search. (Added in protocol `1.4`.) |
 
 ## Language
 
@@ -723,6 +750,18 @@ Node kinds come from one vocabulary shared across every driver — the same valu
 | Metrics | `metric`, `job`, `configuration`, `settings` |
 
 Two caveats. First, `explore.list` overloads `type` on leaf field nodes, reporting the field's *data* type there (`"int4"`, `"varchar2"`, `"text"`) rather than `"column"`, so a client can show it beside the name — so `type` is only drawn from this vocabulary for structural nodes. Second, nothing distinguishes a table from a view at the level they share, so `explore.find` treats `"table"` and `"view"` as the same request; a client reading a `FROM` clause can send either.
+
+---
+
+## ExploreSymbol
+
+One searchable node, as listed by [`explore.symbols`](#exploresymbols).
+
+| Field  | Type             | Description |
+|--------|------------------|-------------|
+| `path` | array of strings | Path to the node, ready for [`explore.describe`](#exploredescribe) or for revealing it in a tree |
+| `name` | string           | The path joined with dots, without its group segments: `public.users.email` for `["public", "users", "columns", "email"]` |
+| `type` | string           | Node kind, from [the node-kind vocabulary](#exploreitem) |
 
 ---
 
