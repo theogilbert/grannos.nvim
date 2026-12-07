@@ -681,6 +681,39 @@ present_describe_float = function(lines, hl_rules, win_title)
   return { buf = buf, win = win, ns = ns, title = win_title }
 end
 
+--- Run `fn` in the tab showing explorer `st`: at once when that is the
+--- current tab, else when the user next enters it. A describe lands whenever
+--- the backend answers, and its float opens in the current tab, so one
+--- answered after the user moved to another tab would otherwise open there.
+--- Dropped when the explorer is no longer on screen.
+--- @param st ExplorerState
+--- @param fn fun()
+local function in_explorer_tab(st, fn)
+  --- The tab showing the explorer, or nil once it is closed.
+  --- @return integer|nil
+  local function tab()
+    if not (st.buffer and st.buffer:is_valid()) then return nil end
+    local win = vim.fn.win_findbuf(st.buffer.buf_id)[1]
+    return win and vim.api.nvim_win_get_tabpage(win)
+  end
+  local t = tab()
+  if not t then return end
+  if t == vim.api.nvim_get_current_tabpage() then
+    fn()
+    return
+  end
+  vim.api.nvim_create_autocmd("TabEnter", {
+    group    = vim.api.nvim_create_augroup("GrannosExplorerDeferred", { clear = false }),
+    callback = function()
+      local now = tab()
+      if not now then return true end  -- explorer closed: drop the float
+      if now ~= vim.api.nvim_get_current_tabpage() then return end
+      vim.schedule(fn)
+      return true
+    end,
+  })
+end
+
 --- Handle the hover key: request explore.describe for the node under the cursor.
 ---
 --- The "columns" group node is special: for drivers where that path no longer
@@ -716,39 +749,41 @@ local function on_describe(st)
     end
     vim.schedule(function()
       render(st)
-      local details = result.details
-      if is_columns_group then
-        require("grannos.ui.column").open_group(details, node.path, st.conn_id)
-      elseif is_array(details) then
-        local p = node.path
-        local parts = vim.list_slice(p, 1, #p - 1)
-        local ctx = table.concat(parts, ".")
-        -- Group-describe arrays come back as a bare list of FieldDescription,
-        -- IndexDescription, or GenericRecordDescription; the element's own
-        -- `type` tag says which (some drivers, e.g. Neo4j's "properties"
-        -- group, resolve a fields group directly instead of requiring the
-        -- parent-entity redirect above).
-        if details[1] and details[1].type == "field" then
-          local title = ctx ~= "" and (" Columns · " .. ctx .. " ") or " Columns "
-          require("grannos.ui.column").open({ properties = details }, title, st.conn_id, node.path)
-        elseif details[1] and details[1].type == "generic_record" then
-          local title = ctx ~= "" and (" " .. ctx .. " ") or " Records "
-          require("grannos.ui.generic_record").open(details, title, st.conn_id, node.path)
+      in_explorer_tab(st, function()
+        local details = result.details
+        if is_columns_group then
+          require("grannos.ui.column").open_group(details, node.path, st.conn_id)
+        elseif is_array(details) then
+          local p = node.path
+          local parts = vim.list_slice(p, 1, #p - 1)
+          local ctx = table.concat(parts, ".")
+          -- Group-describe arrays come back as a bare list of FieldDescription,
+          -- IndexDescription, or GenericRecordDescription; the element's own
+          -- `type` tag says which (some drivers, e.g. Neo4j's "properties"
+          -- group, resolve a fields group directly instead of requiring the
+          -- parent-entity redirect above).
+          if details[1] and details[1].type == "field" then
+            local title = ctx ~= "" and (" Columns · " .. ctx .. " ") or " Columns "
+            require("grannos.ui.column").open({ properties = details }, title, st.conn_id, node.path)
+          elseif details[1] and details[1].type == "generic_record" then
+            local title = ctx ~= "" and (" " .. ctx .. " ") or " Records "
+            require("grannos.ui.generic_record").open(details, title, st.conn_id, node.path)
+          else
+            local title = ctx ~= "" and (" Indices · " .. ctx .. " ") or " Indices "
+            require("grannos.ui.indices").open(details, title, st.conn_id, node.path)
+          end
+        elseif details and details.type == "index" then
+          require("grannos.ui.indices").open_single(details, st.conn_id, describe_path)
+        elseif details and details.type == "field" then
+          require("grannos.ui.column").open_single(details, st.conn_id, describe_path)
+        elseif details and details.type == "document" then
+          require("grannos.ui.document").open_single(details, node.name, st.conn_id, describe_path)
+        elseif details and details.type == "generic_record" then
+          require("grannos.ui.generic_record").open_single(details, st.conn_id, describe_path)
         else
-          local title = ctx ~= "" and (" Indices · " .. ctx .. " ") or " Indices "
-          require("grannos.ui.indices").open(details, title, st.conn_id, node.path)
+          open_describe_float(details, node, st.conn_id, describe_path)
         end
-      elseif details and details.type == "index" then
-        require("grannos.ui.indices").open_single(details, st.conn_id, describe_path)
-      elseif details and details.type == "field" then
-        require("grannos.ui.column").open_single(details, st.conn_id, describe_path)
-      elseif details and details.type == "document" then
-        require("grannos.ui.document").open_single(details, node.name, st.conn_id, describe_path)
-      elseif details and details.type == "generic_record" then
-        require("grannos.ui.generic_record").open_single(details, st.conn_id, describe_path)
-      else
-        open_describe_float(details, node, st.conn_id, describe_path)
-      end
+      end)
     end)
   end)
 end
