@@ -1135,6 +1135,8 @@ local function get_or_create_buffer(st)
   st.buffer:set_keymap("n", config.options.keymaps.hover_key, function() on_describe(st) end,
     { nowait = true, silent = true, desc = "Describe item" })
   st.buffer:set_keymap("n", "r", function()
+    -- Any reset drops the server's symbol index too, whatever the path.
+    st.symbols = nil
     local line = vim.api.nvim_win_get_cursor(0)[1]
     local node = node_at_line(st, line)
     if node and not node.expandable then

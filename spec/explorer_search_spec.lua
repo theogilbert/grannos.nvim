@@ -177,6 +177,15 @@ describe("explorer f", function()
     assert.equals(2, symbol_requests)
   end)
 
+  it("should list the symbols again after r refreshes a node", function()
+    search()
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    vim.api.nvim_feedkeys("r", "x", false)
+    settle()
+    search()
+    assert.equals(2, symbol_requests)
+  end)
+
   it("should report the error when the listing fails", function()
     SYMBOLS = "listing failed"
     search()
