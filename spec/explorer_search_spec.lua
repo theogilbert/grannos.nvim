@@ -1,34 +1,61 @@
--- f in the explorer searches the connection by name and reveals the match.
--- Stubs must be installed before the explorer requires them.
+-- f in the explorer offers every symbol of the connection by its dotted name
+-- and reveals the one chosen. Stubs must be installed before the explorer
+-- requires them.
 local TREE = {
-  [""]           = { { name = "audit", type = "schema", expandable = true },
-                     { name = "public", type = "schema", expandable = true } },
-  ["audit"]      = { { name = "users", type = "table", expandable = true } },
-  ["public"]     = { { name = "orders", type = "table", expandable = true },
-                     { name = "users", type = "table", expandable = true } },
+  [""]                       = { { name = "audit", type = "schema", expandable = true },
+                                 { name = "public", type = "schema", expandable = true } },
+  ["audit"]                  = { { name = "users", type = "table", expandable = true } },
+  ["public"]                 = { { name = "orders", type = "table", expandable = true },
+                                 { name = "users", type = "table", expandable = true } },
+  ["public\0orders"]         = { { name = "columns", type = "group", expandable = true } },
+  ["public\0orders\0columns"] = { { name = "total", type = "numeric", expandable = false } },
 }
 
---- explore.find answers, keyed by "type\0name".
-local FINDS = {}
---- explore.find requests received, in order.
-local finds = {}
---- The driver's advertised search types.
-local search_types = { "table" }
+--- The symbols explore.symbols answers with, or an error string.
+local SYMBOLS = {}
+--- Whether the index was cut short.
+local truncated = false
+--- How many explore.symbols requests were sent.
+local symbol_requests = 0
 
 package.loaded["grannos.client"] = {
   request = function(method, params, cb)
-    if method == "explore.find" then
-      finds[#finds + 1] = params
-      local answer = FINDS[params.type .. "\0" .. params.name]
-      if type(answer) == "string" then cb(answer, nil) else cb(nil, { paths = answer or {} }) end
+    if method == "explore.symbols" then
+      symbol_requests = symbol_requests + 1
+      if type(SYMBOLS) == "string" then
+        cb(SYMBOLS, nil)
+      else
+        cb(nil, { symbols = SYMBOLS, truncated = truncated })
+      end
     else
       cb(nil, { items = TREE[table.concat(params.path or {}, "\0")] or {} })
     end
     return 1
   end,
   cancel = function() end,
-  capabilities = function()
-    return { drivers = { { driver = "postgres", label = "PostgreSQL", search_types = search_types } } }
+  capabilities = function() return { drivers = {} } end,
+}
+
+--- What the last picker was offered, and the choice it makes.
+local picked = { via = nil, offered = nil, choose = nil }
+
+package.loaded["common.pick"] = {
+  select = function(items, opts, cb)
+    picked.via = "fzf"
+    picked.offered = vim.tbl_map(function(item)
+      return table.concat(vim.tbl_map(function(seg) return seg[1] end, opts.format(item)))
+    end, items)
+    local i = picked.choose and picked.choose(items)
+    if i then cb(items[i], i) end
+  end,
+}
+
+package.loaded["common.prompt"] = {
+  open = function(opts, cb)
+    picked.via = "prompt"
+    picked.offered = vim.tbl_map(function(item) return item.word end, opts.items)
+    local text = picked.choose and picked.choose(opts.items)
+    if text then cb(text) end
   end,
 }
 
@@ -50,25 +77,40 @@ local function tree()
   return out
 end
 
---- Press f in the explorer and answer the prompt with `name`.
---- @param name string
-local function search(name)
-  local input = vim.ui.input
-  vim.ui.input = function(_, on_confirm) on_confirm(name) end
+--- The name on the cursor line.
+--- @return string|nil
+local function cursor_name() return vim.api.nvim_get_current_line():match("[%w%.]+") end
+
+--- Press f in the explorer.
+local function search()
   vim.api.nvim_feedkeys("f", "x", false)
-  vim.ui.input = input
   settle()
 end
 
+--- A symbol entry.
+--- @param name string
+--- @param kind string
+--- @param path string[]
+--- @return table
+local function sym(name, kind, path) return { name = name, type = kind, path = path } end
+
 describe("explorer f", function()
-  local select, messages
+  local messages
 
   before_each(function()
-    FINDS, finds, search_types = {}, {}, { "table" }
-    select = vim.ui.select
+    SYMBOLS = {
+      sym("audit.users", "table", { "audit", "users" }),
+      sym("public.orders", "table", { "public", "orders" }),
+      sym("public.users", "table", { "public", "users" }),
+      sym("public.orders.total", "column", { "public", "orders", "columns", "total" }),
+    }
+    truncated, symbol_requests = false, 0
+    picked = { via = nil, offered = nil, choose = nil }
+    package.loaded["fzf-lua"] = {}
     messages = {}
-    notify.info  = function(msg) messages[#messages + 1] = msg end
-    notify.error = function(msg) messages[#messages + 1] = msg end
+    for _, level in ipairs({ "info", "warn", "error" }) do
+      notify[level] = function(msg) messages[#messages + 1] = msg end
+    end
     explorer.reset()
     vim.cmd("silent! %bwipeout!")
     vim.cmd("enew")
@@ -78,65 +120,81 @@ describe("explorer f", function()
     settle()
   end)
 
-  after_each(function() vim.ui.select = select end)
+  after_each(function() package.loaded["fzf-lua"] = nil end)
 
-  it("should reveal the only match and put the cursor on it", function()
-    FINDS["table\0orders"] = { { "public", "orders" } }
-    search("orders")
+  it("should offer every symbol by its dotted name and type in fzf", function()
+    search()
+    assert.equals("fzf", picked.via)
+    assert.same({
+      "audit.users  table",
+      "public.orders  table",
+      "public.users  table",
+      "public.orders.total  column",
+    }, picked.offered)
+  end)
+
+  it("should reveal the chosen table and put the cursor on it", function()
+    picked.choose = function() return 2 end
+    search()
     assert.same({ "audit", "public", "orders", "users" }, tree())
-    assert.equals("orders", vim.api.nvim_get_current_line():match("[%w%.]+"))
+    assert.equals("orders", cursor_name())
   end)
 
-  it("should send one unscoped find per search type", function()
-    search_types = { "collection", "gridfs_bucket" }
-    search("orders")
-    assert.same({ "collection", "gridfs_bucket" }, vim.tbl_map(function(p) return p.type end, finds))
-    assert.same({}, finds[1].scope)
-    assert.equals("orders", finds[1].name)
+  it("should reveal a chosen column under its table", function()
+    picked.choose = function() return 4 end
+    search()
+    assert.same({ "audit", "public", "orders", "columns", "total", "users" }, tree())
+    assert.equals("total", cursor_name())
   end)
 
-  it("should ask which match to reveal when several match", function()
-    FINDS["table\0users"] = { { "public", "users" }, { "audit", "users" } }
-    local offered
-    vim.ui.select = function(items, opts, on_choice)
-      offered = vim.tbl_map(opts.format_item, items)
-      on_choice(items[2])
-    end
-    search("users")
-    assert.same({ "audit.users", "public.users" }, offered)
-    assert.equals("users", vim.api.nvim_get_current_line():match("[%w%.]+"))
-    assert.same({ "audit", "public", "orders", "users" }, tree())
+  it("should use the prompt menu when fzf-lua is not installed", function()
+    package.loaded["fzf-lua"] = nil
+    package.preload["fzf-lua"] = function() error("not installed") end
+    picked.choose = function() return "PUBLIC.ORDERS" end
+    search()
+    package.preload["fzf-lua"] = nil
+    assert.equals("prompt", picked.via)
+    assert.same({ "audit.users", "public.orders", "public.users", "public.orders.total" }, picked.offered)
+    assert.equals("orders", cursor_name())
   end)
 
-  it("should list a path found by two search types once", function()
-    search_types = { "table", "view" }
-    FINDS["table\0orders"] = { { "public", "orders" } }
-    FINDS["view\0orders"]  = { { "public", "orders" } }
-    vim.ui.select = function() error("should not ask") end
-    search("orders")
-    assert.equals("orders", vim.api.nvim_get_current_line():match("[%w%.]+"))
-  end)
-
-  it("should report a name that matches nothing", function()
-    search("nope")
+  it("should report a typed name that matches no symbol", function()
+    package.loaded["fzf-lua"] = nil
+    package.preload["fzf-lua"] = function() error("not installed") end
+    picked.choose = function() return "nope" end
+    search()
+    package.preload["fzf-lua"] = nil
     assert.same({ 'no "nope" found' }, messages)
   end)
 
-  it("should report the error when every search fails", function()
-    FINDS["table\0orders"] = "search too broad"
-    search("orders")
-    assert.same({ "search too broad" }, messages)
+  it("should list the symbols once until the tree is refreshed", function()
+    search()
+    search()
+    assert.equals(1, symbol_requests)
+    vim.api.nvim_feedkeys("R", "x", false)
+    settle()
+    search()
+    assert.equals(2, symbol_requests)
   end)
 
-  it("should do nothing when the prompt is left empty", function()
-    search("  ")
-    assert.same({}, finds)
+  it("should report the error when the listing fails", function()
+    SYMBOLS = "listing failed"
+    search()
+    assert.same({ "listing failed" }, messages)
+    assert.is_nil(picked.via)
   end)
 
-  it("should say searching is unsupported when the driver offers no types", function()
-    search_types = {}
-    search("orders")
-    assert.same({}, finds)
-    assert.same({ "searching is not supported for PostgreSQL" }, messages)
+  it("should say there is nothing to search when the listing is empty", function()
+    SYMBOLS = {}
+    search()
+    assert.same({ "nothing to search on this connection" }, messages)
+    assert.is_nil(picked.via)
+  end)
+
+  it("should warn when the listing was cut short", function()
+    truncated = true
+    search()
+    assert.same({ "too many symbols to list them all: some are left out" }, messages)
+    assert.equals("fzf", picked.via)
   end)
 end)

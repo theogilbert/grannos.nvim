@@ -85,7 +85,7 @@ end
 --- @field conn_id           any
 --- @field conn_label        string|nil       "name (driver)" shown in the buffer name
 --- @field conn_key          string|nil       storage key for results panel header
---- @field conn_driver       string|nil       driver identifier, to look up its capabilities
+--- @field symbols           { symbols: ExplorerSymbol[], truncated: boolean }|nil  symbol index for "f", until the tree is refreshed
 --- @field conn_driver_label string|nil
 --- @field root_loading      boolean
 --- @field root_waiters      fun(err: string|nil)[]  callbacks waiting for the in-flight root load; see with_root
@@ -284,6 +284,11 @@ local function on_enter(st)
     load_children(st, node)
   end
 end
+
+--- @class ExplorerSymbol  one entry of explore.symbols
+--- @field path string[]  describe-path, to reveal the node
+--- @field name string    dotted name without group segments, e.g. "public.users.email"
+--- @field type string    node kind ("table", "column", …)
 
 --- @class ExplorerNode
 --- @field name        string
@@ -1024,86 +1029,94 @@ local function reveal_in(st, path)
   end)
 end
 
---- Return the node types a name search looks for on explorer `st`'s
---- connection, as its driver advertises them in capabilities (protocol 1.4).
---- @param st ExplorerState
---- @return string[]  empty when the driver (or an older backend) offers none
-local function search_types(st)
-  local caps = client.capabilities()
-  for _, d in ipairs(caps and caps.drivers or {}) do
-    if d.driver == st.conn_driver then return d.search_types or {} end
+--- Hand `on_done` the symbol index of explorer `st`'s connection
+--- (explore.symbols): every table, collection, metric, … and, where the
+--- driver lists them cheaply, their fields. Fetched once per explorer and
+--- kept until the tree is refreshed, the backend caching it as well.
+--- @param st      ExplorerState
+--- @param on_done fun(err: string|nil, index: { symbols: ExplorerSymbol[], truncated: boolean }|nil)
+local function with_symbols(st, on_done)
+  if st.symbols then
+    on_done(nil, st.symbols)
+    return
   end
-  return {}
+  st.spinner:start()
+  client.request("explore.symbols", { connection_id = st.conn_id }, function(err, result)
+    vim.schedule(function()
+      st.spinner:stop()
+      if err then
+        on_done(err, nil)
+        return
+      end
+      st.symbols = { symbols = result.symbols or {}, truncated = result.truncated or false }
+      on_done(nil, st.symbols)
+    end)
+  end)
 end
 
---- Search the connection for every node named `name` among `types`, one
---- explore.find per type sent together, and hand the distinct paths found,
---- sorted, to `on_done` with the errors of the searches that failed.
---- @param st      ExplorerState
---- @param types   string[]
---- @param name    string
---- @param on_done fun(paths: string[][], errors: string[])
-local function find_by_name(st, types, name, on_done)
-  local paths, seen, errors = {}, {}, {}
-  local pending = #types
-  st.spinner:start()
-  for _, kind in ipairs(types) do
-    local params = { connection_id = st.conn_id, type = kind, name = name, scope = {} }
-    client.request("explore.find", params, function(err, result)
-      if err then
-        errors[#errors + 1] = err
-      else
-        for _, path in ipairs(result and result.paths or {}) do
-          local key = table.concat(path, "\0")
-          if not seen[key] then
-            seen[key] = true
-            paths[#paths + 1] = path
-          end
+--- Ask for one of `symbols` by its dotted name, offering the matches as it
+--- is typed: fzf-lua's fuzzy filter where it is installed, else a prompt
+--- whose menu ranks the names that start with, then contain, the text.
+--- @param symbols ExplorerSymbol[]
+--- @param on_pick fun(symbol: ExplorerSymbol)
+local function pick_symbol(symbols, on_pick)
+  if pcall(require, "fzf-lua") then
+    require("common.pick").select(symbols, {
+      prompt = "Find",
+      format = function(sym)
+        return { { sym.name }, { "  " .. sym.type, "GrannosExplorerDim" } }
+      end,
+    }, on_pick)
+    return
+  end
+  local by_name, items = {}, {}
+  for _, sym in ipairs(symbols) do
+    if not by_name[sym.name] then
+      by_name[sym.name] = sym
+      items[#items + 1] = { word = sym.name, kind = sym.type }
+    end
+  end
+  require("common.prompt").open({ title = "Find", items = items }, function(text)
+    if text == "" then return end
+    local found = by_name[text]
+    if not found then
+      local lower = text:lower()
+      for name, sym in pairs(by_name) do
+        if name:lower() == lower then
+          found = sym
+          break
         end
       end
-      pending = pending - 1
-      if pending > 0 then return end
-      vim.schedule(function()
-        st.spinner:stop()
-        table.sort(paths, function(a, b) return table.concat(a, ".") < table.concat(b, ".") end)
-        on_done(paths, errors)
-      end)
-    end)
-  end
+    end
+    if found then
+      on_pick(found)
+    else
+      notify.info(('no "%s" found'):format(text))
+    end
+  end)
 end
 
---- Handle the "f" keymap: prompt for a name, search the connection for the
---- entities called that (the driver's `search_types`: tables, collections,
---- metrics, …), and reveal the match — asking which when several match.
---- The search runs on the backend, so it finds nodes not yet expanded here.
+--- Handle the "f" keymap: offer every symbol of the connection by its dotted
+--- name (`public.users.email`), filtered as the user types, and reveal the
+--- one chosen. The index comes from the backend, so it finds nodes not yet
+--- expanded here.
 --- @param st ExplorerState
 local function on_search(st)
   if not st.conn_id then return end
-  local types = search_types(st)
-  if #types == 0 then
-    notify.info(("searching is not supported for %s"):format(st.conn_driver_label or st.conn_driver or "this connection"))
-    return
-  end
-  vim.ui.input({ prompt = "Find: " }, function(input)
-    local name = vim.trim(input or "")
-    if name == "" then return end
-    find_by_name(st, types, name, function(paths, errors)
-      if #paths == 0 then
-        if #errors > 0 then
-          notify.error(errors[1])
-        else
-          notify.info(('no "%s" found'):format(name))
-        end
-      elseif #paths == 1 then
-        reveal_in(st, paths[1])
-      else
-        vim.ui.select(paths, {
-          prompt      = ('Reveal "%s":'):format(name),
-          format_item = function(path) return table.concat(path, ".") end,
-        }, function(path)
-          if path then reveal_in(st, path) end
-        end)
-      end
+  with_symbols(st, function(err, index)
+    if err or not index then
+      notify.error(err or "symbol listing failed")
+      return
+    end
+    if #index.symbols == 0 then
+      notify.info("nothing to search on this connection")
+      return
+    end
+    if index.truncated then
+      notify.warn("too many symbols to list them all: some are left out")
+    end
+    pick_symbol(index.symbols, function(sym)
+      vim.schedule(function() reveal_in(st, sym.path) end)
     end)
   end)
 end
@@ -1138,6 +1151,7 @@ local function get_or_create_buffer(st)
   end, { nowait = true, silent = true, desc = "Refresh node" })
   st.buffer:set_keymap("n", "R", function()
     st.tree = {}
+    st.symbols = nil
     load_root(st, true)
   end, { nowait = true, silent = true, desc = "Refresh explorer" })
   st.buffer:set_keymap("n", "f", function() on_search(st) end,
@@ -1299,7 +1313,7 @@ function M.open(conn_id, conn_name, driver, conn_key, driver_label)
     st.tree             = {}
     st.conn_id          = conn_id
     st.conn_key         = conn_key
-    st.conn_driver      = driver
+    st.symbols          = nil
     st.conn_driver_label = driver_label
     st.conn_label       = conn_name .. " (" .. driver .. ")"
     pcall(vim.api.nvim_buf_set_name, st.buffer.buf_id,

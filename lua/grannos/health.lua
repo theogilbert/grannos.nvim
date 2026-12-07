@@ -215,9 +215,9 @@ end
 local function check_optional(entries)
   add(entries, "start", "grannos: optional dependencies")
   if pcall(require, "fzf-lua") then
-    add(entries, "ok", "fzf-lua installed — used for the saved-query picker")
+    add(entries, "ok", "fzf-lua installed — used for the saved-query picker and the explorer's find (f)")
   else
-    add(entries, "info", "fzf-lua not installed — the saved-query picker falls back to vim.ui.select")
+    add(entries, "info", "fzf-lua not installed — the saved-query picker falls back to vim.ui.select, the explorer's find (f) to a prompt menu")
   end
 end
 
