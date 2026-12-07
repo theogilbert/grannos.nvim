@@ -17,12 +17,16 @@ local SYMBOLS = {}
 local truncated = false
 --- How many explore.symbols requests were sent.
 local symbol_requests = 0
+--- When set, explore.symbols answers are held here instead of sent at once.
+local held = nil
 
 package.loaded["grannos.client"] = {
   request = function(method, params, cb)
     if method == "explore.symbols" then
       symbol_requests = symbol_requests + 1
-      if type(SYMBOLS) == "string" then
+      if held then
+        held[#held + 1] = function() cb(nil, { symbols = SYMBOLS, truncated = truncated }) end
+      elseif type(SYMBOLS) == "string" then
         cb(SYMBOLS, nil)
       else
         cb(nil, { symbols = SYMBOLS, truncated = truncated })
@@ -94,6 +98,26 @@ end
 --- @return table
 local function sym(name, kind, path) return { name = name, type = kind, path = path } end
 
+--- The busy indicator texts shown in the current buffer.
+--- @return string[]
+local function busy_texts()
+  local ns = vim.api.nvim_get_namespaces().GrannosSymbolBusy
+  if not ns then return {} end
+  local out = {}
+  for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })) do
+    for _, chunk in ipairs(mark[4].virt_text or {}) do out[#out + 1] = chunk[1] end
+  end
+  return out
+end
+
+--- Send every held explore.symbols answer.
+local function release()
+  local answers = held or {}
+  held = nil
+  for _, answer in ipairs(answers) do answer() end
+  settle()
+end
+
 describe("explorer f", function()
   local messages
 
@@ -104,7 +128,7 @@ describe("explorer f", function()
       sym("public.users", "table", { "public", "users" }),
       sym("public.orders.total", "column", { "public", "orders", "columns", "total" }),
     }
-    truncated, symbol_requests = false, 0
+    truncated, symbol_requests, held = false, 0, nil
     picked = { via = nil, offered = nil, choose = nil }
     package.loaded["fzf-lua"] = {}
     messages = {}
@@ -182,6 +206,37 @@ describe("explorer f", function()
     vim.api.nvim_win_set_cursor(0, { 2, 0 })
     vim.api.nvim_feedkeys("r", "x", false)
     settle()
+    search()
+    assert.equals(2, symbol_requests)
+  end)
+
+  it("should show a busy indicator while the symbols are listed", function()
+    held = {}
+    search()
+    assert.is_nil(picked.via)
+    local texts = busy_texts()
+    assert.equals(1, #texts)
+    assert.truthy(texts[1]:find("listing symbols", 1, true))
+    release()
+    assert.same({}, busy_texts())
+    assert.equals("fzf", picked.via)
+  end)
+
+  it("should ignore f pressed again while the symbols are listed", function()
+    held = {}
+    search()
+    search()
+    assert.equals(1, symbol_requests)
+    release()
+  end)
+
+  it("should not keep symbols listed before a refresh", function()
+    held = {}
+    search()
+    vim.api.nvim_feedkeys("R", "x", false)
+    settle()
+    release()
+    assert.equals("fzf", picked.via)
     search()
     assert.equals(2, symbol_requests)
   end)

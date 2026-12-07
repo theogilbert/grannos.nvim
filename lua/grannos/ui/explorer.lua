@@ -12,6 +12,7 @@ local results        = require("grannos.ui.results")
 local window         = require("grannos.ui.window")
 local Spinner        = require("grannos.ui.spinner")
 local notify = require("grannos.notify")
+local symbol_busy = require("grannos.ui.symbol_busy")
 
 local BUFNAME = "grannos://explorer"
 
@@ -86,6 +87,7 @@ end
 --- @field conn_label        string|nil       "name (driver)" shown in the buffer name
 --- @field conn_key          string|nil       storage key for results panel header
 --- @field symbols           { symbols: ExplorerSymbol[], truncated: boolean }|nil  symbol index for "f", until the tree is refreshed
+--- @field symbols_loading   table|nil        token of the explore.symbols request in flight, dropped by a refresh
 --- @field conn_driver_label string|nil
 --- @field root_loading      boolean
 --- @field root_waiters      fun(err: string|nil)[]  callbacks waiting for the in-flight root load; see with_root
@@ -1033,6 +1035,11 @@ end
 --- (explore.symbols): every table, collection, metric, … and, where the
 --- driver lists them cheaply, their fields. Fetched once per explorer and
 --- kept until the tree is refreshed, the backend caching it as well.
+---
+--- Listing a large catalog takes a while, so the fetch shows a spinner and
+--- "listing symbols…" at the end of the cursor line, as hover does: without
+--- it, pressing f looks like it did nothing. A press while a listing is
+--- already in flight is ignored rather than opening a second picker.
 --- @param st      ExplorerState
 --- @param on_done fun(err: string|nil, index: { symbols: ExplorerSymbol[], truncated: boolean }|nil)
 local function with_symbols(st, on_done)
@@ -1040,16 +1047,25 @@ local function with_symbols(st, on_done)
     on_done(nil, st.symbols)
     return
   end
-  st.spinner:start()
+  if st.symbols_loading then return end
+  local loading = {}
+  st.symbols_loading = loading
+  local row  = vim.api.nvim_win_get_cursor(0)[1] - 1
+  local busy = symbol_busy.start(st.buffer.buf_id, row, "listing symbols")
   client.request("explore.symbols", { connection_id = st.conn_id }, function(err, result)
     vim.schedule(function()
-      st.spinner:stop()
+      symbol_busy.stop(busy)
+      -- A refresh while this was in flight has dropped it: answer the press,
+      -- but keep nothing listed before the refresh.
+      local current = st.symbols_loading == loading
+      if current then st.symbols_loading = nil end
       if err then
         on_done(err, nil)
         return
       end
-      st.symbols = { symbols = result.symbols or {}, truncated = result.truncated or false }
-      on_done(nil, st.symbols)
+      local index = { symbols = result.symbols or {}, truncated = result.truncated or false }
+      if current then st.symbols = index end
+      on_done(nil, index)
     end)
   end)
 end
@@ -1136,7 +1152,7 @@ local function get_or_create_buffer(st)
     { nowait = true, silent = true, desc = "Describe item" })
   st.buffer:set_keymap("n", "r", function()
     -- Any reset drops the server's symbol index too, whatever the path.
-    st.symbols = nil
+    st.symbols, st.symbols_loading = nil, nil
     local line = vim.api.nvim_win_get_cursor(0)[1]
     local node = node_at_line(st, line)
     if node and not node.expandable then
@@ -1153,7 +1169,7 @@ local function get_or_create_buffer(st)
   end, { nowait = true, silent = true, desc = "Refresh node" })
   st.buffer:set_keymap("n", "R", function()
     st.tree = {}
-    st.symbols = nil
+    st.symbols, st.symbols_loading = nil, nil
     load_root(st, true)
   end, { nowait = true, silent = true, desc = "Refresh explorer" })
   st.buffer:set_keymap("n", "f", function() on_search(st) end,
@@ -1316,6 +1332,7 @@ function M.open(conn_id, conn_name, driver, conn_key, driver_label)
     st.conn_id          = conn_id
     st.conn_key         = conn_key
     st.symbols          = nil
+    st.symbols_loading  = nil
     st.conn_driver_label = driver_label
     st.conn_label       = conn_name .. " (" .. driver .. ")"
     pcall(vim.api.nvim_buf_set_name, st.buffer.buf_id,
