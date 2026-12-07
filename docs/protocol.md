@@ -131,7 +131,7 @@ Only drivers whose dependencies are installed appear in the response.
   "id": 1,
   "result": {
     "server": "grannos",
-    "protocol_version": "1.3",
+    "protocol_version": "1.4",
     "drivers": [
       {
         "driver": "mydriver",
@@ -659,6 +659,7 @@ Each entry in the `capabilities.drivers` array:
 | `supports_writes` | boolean                          | Whether this driver's query language can express write operations. `false` for a genuinely read-only driver (e.g. Prometheus/PromQL) — clients should hide write-related connection settings (e.g. "always allow writes") for such drivers. Defaults to `true`. |
 | `languages` | array of [Language](#language)    | Query languages this driver supports. Empty when the driver has no language affinity. |
 | `supports_histogram` | boolean                  | Whether this driver answers [`execute.histogram`](#executehistogram). Clients should offer a documents-over-time view only where it is `true`. Defaults to `false`. |
+| `search_types` | array of strings          | Node kinds (see [the node-kind vocabulary](#exploreitem)) a search by name alone looks for: the driver's entities, such as `table` (which covers views too), `collection` or `metric`, each one a `type` its [`explore.find`](#explorefind) resolves. Fields are left out, being too broad to search across every entity. Empty when the driver has nothing to search. (Added in protocol `1.4`.) |
 
 ## Language
 

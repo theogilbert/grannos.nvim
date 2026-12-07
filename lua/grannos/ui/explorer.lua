@@ -1,5 +1,6 @@
 -- Tree-style DB explorer in a sidebar buffer.
--- Navigation: <CR> expands/collapses nodes, zo/zc expand/collapse; hover_key (default K) describes the item under cursor.
+-- Navigation: <CR> expands/collapses nodes, zo/zc expand/collapse; hover_key (default K) describes the item under cursor;
+-- f finds a node by name and reveals it.
 local M = {}
 
 local Buffer         = require("grannos.buffer")
@@ -84,6 +85,7 @@ end
 --- @field conn_id           any
 --- @field conn_label        string|nil       "name (driver)" shown in the buffer name
 --- @field conn_key          string|nil       storage key for results panel header
+--- @field conn_driver       string|nil       driver identifier, to look up its capabilities
 --- @field conn_driver_label string|nil
 --- @field root_loading      boolean
 --- @field root_waiters      fun(err: string|nil)[]  callbacks waiting for the in-flight root load; see with_root
@@ -975,6 +977,137 @@ local function on_close_node(st)
   if line then vim.api.nvim_win_set_cursor(0, { line, 0 }) end
 end
 
+--- Expand every ancestor of `path` in explorer `st` and put the cursor on the
+--- node it names, focusing the explorer window. Children are loaded one level
+--- at a time, so a path resolves even when nothing along it has been expanded
+--- yet. Notifies when a segment names no node — the tree the backend resolved
+--- the path against and the one on screen can disagree after a schema change.
+--- @param st   ExplorerState
+--- @param path string[]  absolute path from the root, as returned by explore.find
+local function reveal_in(st, path)
+  if #path == 0 or not (st.buffer and st.buffer:is_valid()) then return end
+
+  --- Focus the explorer window with the cursor on `node`.
+  --- @param node ExplorerNode
+  local function focus(node)
+    local line = line_of_node(st, node)
+    local win  = vim.fn.bufwinid(st.buffer.buf_id)
+    if not line or win == -1 then return end
+    vim.api.nvim_set_current_win(win)
+    vim.api.nvim_win_set_cursor(win, { line, 0 })
+    vim.cmd("normal! zz")
+  end
+
+  --- Expand the node at `path[1..depth]`, then continue one level deeper.
+  --- @param depth integer
+  local function descend(depth)
+    local node = node_at_path(st, vim.list_slice(path, 1, depth))
+    if not node then
+      notify.warn(('"%s" is not in the explorer tree'):format(table.concat(path, ".")))
+      return
+    end
+    if depth == #path then
+      focus(node)
+    elseif node.children then
+      node.expanded = true
+      render(st)
+      descend(depth + 1)
+    else
+      load_children(st, node, false, function(err)
+        if not err then descend(depth + 1) end
+      end)
+    end
+  end
+
+  with_root(st, function(err)
+    if not err then descend(1) end
+  end)
+end
+
+--- Return the node types a name search looks for on explorer `st`'s
+--- connection, as its driver advertises them in capabilities (protocol 1.4).
+--- @param st ExplorerState
+--- @return string[]  empty when the driver (or an older backend) offers none
+local function search_types(st)
+  local caps = client.capabilities()
+  for _, d in ipairs(caps and caps.drivers or {}) do
+    if d.driver == st.conn_driver then return d.search_types or {} end
+  end
+  return {}
+end
+
+--- Search the connection for every node named `name` among `types`, one
+--- explore.find per type sent together, and hand the distinct paths found,
+--- sorted, to `on_done` with the errors of the searches that failed.
+--- @param st      ExplorerState
+--- @param types   string[]
+--- @param name    string
+--- @param on_done fun(paths: string[][], errors: string[])
+local function find_by_name(st, types, name, on_done)
+  local paths, seen, errors = {}, {}, {}
+  local pending = #types
+  st.spinner:start()
+  for _, kind in ipairs(types) do
+    local params = { connection_id = st.conn_id, type = kind, name = name, scope = {} }
+    client.request("explore.find", params, function(err, result)
+      if err then
+        errors[#errors + 1] = err
+      else
+        for _, path in ipairs(result and result.paths or {}) do
+          local key = table.concat(path, "\0")
+          if not seen[key] then
+            seen[key] = true
+            paths[#paths + 1] = path
+          end
+        end
+      end
+      pending = pending - 1
+      if pending > 0 then return end
+      vim.schedule(function()
+        st.spinner:stop()
+        table.sort(paths, function(a, b) return table.concat(a, ".") < table.concat(b, ".") end)
+        on_done(paths, errors)
+      end)
+    end)
+  end
+end
+
+--- Handle the "f" keymap: prompt for a name, search the connection for the
+--- entities called that (the driver's `search_types`: tables, collections,
+--- metrics, …), and reveal the match — asking which when several match.
+--- The search runs on the backend, so it finds nodes not yet expanded here.
+--- @param st ExplorerState
+local function on_search(st)
+  if not st.conn_id then return end
+  local types = search_types(st)
+  if #types == 0 then
+    notify.info(("searching is not supported for %s"):format(st.conn_driver_label or st.conn_driver or "this connection"))
+    return
+  end
+  vim.ui.input({ prompt = "Find: " }, function(input)
+    local name = vim.trim(input or "")
+    if name == "" then return end
+    find_by_name(st, types, name, function(paths, errors)
+      if #paths == 0 then
+        if #errors > 0 then
+          notify.error(errors[1])
+        else
+          notify.info(('no "%s" found'):format(name))
+        end
+      elseif #paths == 1 then
+        reveal_in(st, paths[1])
+      else
+        vim.ui.select(paths, {
+          prompt      = ('Reveal "%s":'):format(name),
+          format_item = function(path) return table.concat(path, ".") end,
+        }, function(path)
+          if path then reveal_in(st, path) end
+        end)
+      end
+    end)
+  end)
+end
+
 --- Create the explorer Buffer (with keymaps) if it doesn't exist or has been wiped.
 --- @param st ExplorerState
 local function get_or_create_buffer(st)
@@ -1007,6 +1140,8 @@ local function get_or_create_buffer(st)
     st.tree = {}
     load_root(st, true)
   end, { nowait = true, silent = true, desc = "Refresh explorer" })
+  st.buffer:set_keymap("n", "f", function() on_search(st) end,
+    { nowait = true, silent = true, desc = "Find by name" })
   st.buffer:set_keymap("n", "p", function() on_preview_rows(st) end,
     { nowait = true, silent = true, desc = "Preview rows" })
   st.buffer:set_keymap("n", "D", function() on_diagram(st) end,
@@ -1164,6 +1299,7 @@ function M.open(conn_id, conn_name, driver, conn_key, driver_label)
     st.tree             = {}
     st.conn_id          = conn_id
     st.conn_key         = conn_key
+    st.conn_driver      = driver
     st.conn_driver_label = driver_label
     st.conn_label       = conn_name .. " (" .. driver .. ")"
     pcall(vim.api.nvim_buf_set_name, st.buffer.buf_id,
@@ -1209,51 +1345,12 @@ end
 
 --- Expand every ancestor of `path` and put the cursor on the node it names,
 --- focusing the explorer window. Acts on the explorer in the current window,
---- else the one bound to it. Children are loaded one level at a time, so a
---- path resolves even when nothing along it has been expanded yet. Notifies
---- when a segment names no node — the tree the backend resolved the path
---- against and the one on screen can disagree after a schema change.
+--- else the one bound to it (see reveal_in).
 --- @param path string[]  absolute path from the root, as returned by explore.find
 function M.reveal(path)
   local cur = vim.api.nvim_get_current_win()
   local st  = instance_in_win(cur) or instance_for_host(cur)
-  if #path == 0 or not (st and st.buffer and st.buffer:is_valid()) then return end
-
-  --- Focus the explorer window with the cursor on `node`.
-  --- @param node ExplorerNode
-  local function focus(node)
-    local line = line_of_node(st, node)
-    local win  = vim.fn.bufwinid(st.buffer.buf_id)
-    if not line or win == -1 then return end
-    vim.api.nvim_set_current_win(win)
-    vim.api.nvim_win_set_cursor(win, { line, 0 })
-    vim.cmd("normal! zz")
-  end
-
-  --- Expand the node at `path[1..depth]`, then continue one level deeper.
-  --- @param depth integer
-  local function descend(depth)
-    local node = node_at_path(st, vim.list_slice(path, 1, depth))
-    if not node then
-      notify.warn(('"%s" is not in the explorer tree'):format(table.concat(path, ".")))
-      return
-    end
-    if depth == #path then
-      focus(node)
-    elseif node.children then
-      node.expanded = true
-      render(st)
-      descend(depth + 1)
-    else
-      load_children(st, node, false, function(err)
-        if not err then descend(depth + 1) end
-      end)
-    end
-  end
-
-  with_root(st, function(err)
-    if not err then descend(1) end
-  end)
+  if st then reveal_in(st, path) end
 end
 
 --- Build the display lines, highlight rules, and title for an entity describe
