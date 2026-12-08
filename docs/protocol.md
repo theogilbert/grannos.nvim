@@ -131,7 +131,7 @@ Only drivers whose dependencies are installed appear in the response.
   "id": 1,
   "result": {
     "server": "grannos",
-    "protocol_version": "1.4",
+    "protocol_version": "1.5",
     "drivers": [
       {
         "driver": "mydriver",
@@ -205,6 +205,7 @@ The query language and bind parameter syntax depend on the driver — see [Drive
 | `connection_id` | string           | Connection to execute on           |
 | `query`         | string           | Query to execute                   |
 | `params`        | array (optional) | Positional bind parameters         |
+| `page_size`     | integer (optional) | Return at most this many rows; read the rest with [`execute.fetch`](#executefetch). Omitted, every row is returned. (Added in protocol `1.5`.) |
 
 **result — SELECT / RETURN**
 
@@ -212,9 +213,11 @@ The query language and bind parameter syntax depend on the driver — see [Drive
 |---------------|-------------------|----------------------------------------------------|
 | `columns`     | array of strings  | Column names, in order                             |
 | `rows`        | array of arrays   | Each row is an array of values                     |
-| `rows_total`  | integer           | Total number of rows matching the query            |
+| `rows_total`  | integer or null   | Total number of rows matching the query; `null` when it is not known until the result is read to the end |
 | `duration_ms` | number            | Wall-clock execution time in milliseconds          |
 | `messages`    | array             | [ExecuteMessage](#executemessage) objects; `[]` when there are none |
+| `has_more`    | boolean           | `true` when rows past these remain to be read with [`execute.fetch`](#executefetch); always `false` without `page_size` (protocol `1.5`) |
+| `result_id`   | string or null    | Names the open result while `has_more` is `true`; `null` otherwise (protocol `1.5`) |
 
 **result — INSERT / UPDATE / DELETE / write statements**
 
@@ -319,6 +322,56 @@ The query string is exactly what `execute` takes, and the driver applies the sam
 |---------|---------|--------------------------------------------------------------------|
 | `time`  | integer | Start of the bucket, as Unix milliseconds (UTC)                    |
 | `count` | integer | Documents whose time field falls in `[time, time + interval)`      |
+
+---
+
+### `execute.fetch`
+
+Reads the next page of a result a paged [`execute`](#execute) left open. (Added in protocol `1.5`.)
+
+A connection keeps at most one open result. A new `execute` on it, `disconnect`, a reconnect, or 5 minutes without an `execute.fetch` closes it, and so does any other request on drivers that cannot run another statement while a result is open (PostgreSQL, DuckDB, SQL Server). Fetching a closed result is an error ("This result is no longer open — run the query again to read more rows"); run the query again.
+
+**params**
+
+| Field           | Type               | Description                                            |
+|-----------------|--------------------|--------------------------------------------------------|
+| `connection_id` | string             | Connection the result is open on                       |
+| `result_id`     | string             | `result_id` from the `execute` result                  |
+| `count`         | integer (optional) | Rows to read; defaults to the `page_size` it was opened with |
+
+**result**
+
+| Field         | Type             | Description                                                    |
+|---------------|------------------|----------------------------------------------------------------|
+| `columns`     | array of strings | Every column so far. Document drivers (MongoDB, Neo4j, Elasticsearch) append fields a later page brings, never reordering; a client pads the rows it already holds with `null` |
+| `rows`        | array of arrays  | The next rows, each as wide as `columns`                       |
+| `has_more`    | boolean          | `false` once the result is read to the end, which closes it    |
+| `rows_total`  | integer or null  | As for `execute`; known at the latest once `has_more` is `false` |
+| `duration_ms` | number           | Wall-clock time of this fetch in milliseconds                  |
+
+**example**
+
+```json
+{"id":4,"method":"execute","params":{"connection_id":"0","query":"SELECT id FROM users","page_size":2}}
+{"id":4,"result":{"columns":["id"],"rows":[[1],[2]],"rows_total":null,"duration_ms":1.2,"messages":[],"has_more":true,"result_id":"r1"},"error":null}
+{"id":5,"method":"execute.fetch","params":{"connection_id":"0","result_id":"r1"}}
+{"id":5,"result":{"columns":["id"],"rows":[[3]],"has_more":false,"rows_total":3,"duration_ms":0.4},"error":null}
+```
+
+---
+
+### `execute.close`
+
+Closes an open result before it is read to the end, freeing what it holds on the server (a cursor, a transaction, a point in time). Closing a result that is already closed is not an error. (Added in protocol `1.5`.)
+
+**params**
+
+| Field           | Type   | Description                       |
+|-----------------|--------|-----------------------------------|
+| `connection_id` | string | Connection the result is open on  |
+| `result_id`     | string | `result_id` from the `execute` result |
+
+**result**: `{"ok": true}`
 
 ---
 
