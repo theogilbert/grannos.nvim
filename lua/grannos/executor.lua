@@ -30,12 +30,14 @@ end
 --- Route a single-query result to the results panel.
 --- @param result table  server execute response
 --- @param sql    string  the original query text
-local function dispatch_result(result, sql)
+--- @param conn   ConnSession  the connection it ran on, which holds any rows still to fetch
+local function dispatch_result(result, sql, conn)
   if result.rows_affected ~= nil then
     results.show_rows_affected(result.rows_affected, detect_operation(sql), result.duration_ms, result.messages)
   else
     local rows = result.rows or {}
-    results.show_results(result.columns or {}, rows, #rows, result.rows_total, result.duration_ms, result.messages)
+    local more = result.has_more and { conn_id = conn.conn_id, result_id = result.result_id } or nil
+    results.show_results(result.columns or {}, rows, #rows, result.rows_total, result.duration_ms, result.messages, more)
   end
 end
 
@@ -44,12 +46,18 @@ end
 --- @param total  integer  total statements in the batch
 --- @param result table    server execute response
 --- @param sql    string   the statement text
-local function dispatch_batch_result(idx, total, result, sql)
+--- @param conn   ConnSession  the connection it ran on
+local function dispatch_batch_result(idx, total, result, sql, conn)
   if result.rows_affected ~= nil then
     results.append_batch_rows_affected(idx, total, result.rows_affected, detect_operation(sql), result.duration_ms, sql, result.messages)
   else
     local rows = result.rows or {}
-    results.append_batch_result(idx, total, result.columns or {}, rows, #rows, result.rows_total, result.duration_ms, sql, result.messages)
+    -- A batch shows each statement's first page only: let the rest go.
+    if result.has_more then
+      client.request("execute.close",
+        { connection_id = conn.conn_id, result_id = result.result_id }, function() end)
+    end
+    results.append_batch_result(idx, total, result.columns or {}, rows, #rows, result.rows_total, result.duration_ms, sql, result.messages, result.has_more)
   end
 end
 
@@ -66,7 +74,13 @@ local function execute(conn, sql, values, on_done, on_progress)
   if values then query, binds = query_params.bind(sql, conn.driver, values) end
   return client.request(
     "execute",
-    { connection_id = conn.conn_id, query = query, params = binds },
+    {
+      connection_id = conn.conn_id,
+      query         = query,
+      params        = binds,
+      -- One results page at a time: `]` past the last one fetches the next.
+      page_size     = config.options.results.page_size,
+    },
     on_done,
     on_progress)
 end
@@ -101,7 +115,7 @@ local function run_batch(queries, conn, idx, bufnr, first_line, had_error, value
         gutter.show_error(gh)
         log.update(conn.key, log_id, { err = err })
       else
-        dispatch_batch_result(idx, #queries, result, q.sql)
+        dispatch_batch_result(idx, #queries, result, q.sql, conn)
         gutter.show_success(gh)
         update_log_from_result(conn.key, log_id, result, q.sql)
       end
@@ -166,7 +180,7 @@ local function run_single(conn, sql, gh, conn_key, log_id, end_line, values, tar
         gutter.show_success(gh)
         update_log_from_result(conn_key, log_id, result, sql)
         if result.rows_affected ~= nil then
-          dispatch_result(result, sql)
+          dispatch_result(result, sql, conn)
         else
           -- Response received; formatting/rendering a large row set can itself take
           -- a noticeable moment, so surface that as a distinct step from "waiting
@@ -175,7 +189,7 @@ local function run_single(conn, sql, gh, conn_key, log_id, end_line, values, tar
           results.show_loading("Processing…")
           vim.schedule(function()
             results.activate(target)
-            dispatch_result(result, sql)
+            dispatch_result(result, sql, conn)
           end)
         end
       end)
