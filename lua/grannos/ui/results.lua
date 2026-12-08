@@ -42,6 +42,7 @@ local BUFNAME = "grannos://results"
 local ICON_RUNNING = "\xEE\xA9\xB7"  -- U+EA77
 
 local render_table              -- forward declaration; defined after apply_highlights
+local fetch_more  -- forward declaration; defined above render_table
 local export_results            -- forward declaration; defined after open_export_buffer
 local toggle_thousands_separator -- forward declaration; defined after rebuild_segments
 local segment_at_line           -- forward declaration; defined after render_segments
@@ -90,15 +91,24 @@ local function visible_col_indices(buf_state)
 end
 
 --- Build the row-count label shown above the results table.
---- @param rows_returned integer
---- @param rows_total    integer
+--- @param rows_returned integer       rows loaded so far
+--- @param rows_total    integer|nil   rows the query matched; nil when unknown
 --- @param page          integer  1-indexed current page
 --- @param page_size     integer
+--- @param more          boolean|nil   true while the server holds rows not loaded yet
 --- @return string
-local function rows_label(rows_returned, rows_total, page, page_size)
+local function rows_label(rows_returned, rows_total, page, page_size, more)
   local total_pages = math.max(1, math.ceil(rows_returned / page_size))
   local first       = (page - 1) * page_size + 1
   local last        = math.min(rows_returned, page * page_size)
+
+  if more then
+    -- The rest is fetched as `]` reaches it, so the page count is open-ended.
+    local count = ("rows %d–%d of %d loaded"):format(first, last, rows_returned)
+    if rows_total then count = count .. ("  ·  %d matched"):format(rows_total) end
+    return count .. ("  ·  page %d/%d+  (] next  [ prev)"):format(page, total_pages)
+  end
+  rows_total = rows_total or rows_returned
 
   local count
   if rows_returned == rows_total then
@@ -1060,6 +1070,8 @@ local function get_or_create_buf_state(buf_key, buf_title)
     rows_total    = nil,
     duration_ms   = nil,
     page          = 1,
+    more          = nil,   -- { conn_id, result_id } while the server holds rows `]` has yet to fetch
+    fetching      = false, -- an execute.fetch for `more` is in flight
     query         = nil,
     query_ft      = nil,
     src_bufnr     = nil,  -- source buffer the query was run from, for `R`
@@ -1117,6 +1129,8 @@ local function get_or_create_buf_state(buf_key, buf_title)
     if buf_state.page < total_pages then
       buf_state.page = buf_state.page + 1
       render_table(buf_state)
+    elseif buf_state.more then
+      fetch_more(buf_state)
     end
   end, { desc = "Next page", silent = true })
   buf:set_keymap("n", "[", function()
@@ -1227,12 +1241,57 @@ local function histogram_block(buf_state)
   })
 end
 
+--- Fetch the next page of the open result `buf_state.more` and show it.
+--- Columns a later page brings (fields only its documents have) are appended,
+--- and the rows already loaded read as null there.
+--- @param buf_state table
+fetch_more = function(buf_state)
+  if buf_state.fetching then return end
+  local more = buf_state.more
+  buf_state.fetching = true
+  render_table(buf_state)
+  client.request("execute.fetch", {
+    connection_id = more.conn_id,
+    result_id     = more.result_id,
+    count         = config.options.results.page_size,
+  }, function(err, result)
+    vim.schedule(function()
+      -- A newer query replaced this result while the fetch was in flight.
+      if buf_state.more ~= more then return end
+      buf_state.fetching = false
+      if err then
+        buf_state.more = nil
+        notify.warn(err)
+        render_table(buf_state)
+        return
+      end
+      local width = #buf_state.raw_columns
+      for i = width + 1, #(result.columns or {}) do
+        table.insert(buf_state.raw_columns, result.columns[i])
+        table.insert(buf_state.vis_columns, result.columns[i])
+      end
+      if #buf_state.raw_columns > width then
+        for _, row in ipairs(buf_state.raw_rows) do
+          for i = #row + 1, #buf_state.raw_columns do row[i] = vim.NIL end
+        end
+      end
+      vim.list_extend(buf_state.raw_rows, result.rows or {})
+      buf_state.rows_returned = #buf_state.raw_rows
+      buf_state.more = result.has_more and more or nil
+      buf_state.rows_total = result.rows_total
+        or (not buf_state.more and buf_state.rows_returned) or nil
+      if result.rows and #result.rows > 0 then buf_state.page = buf_state.page + 1 end
+      render_table(buf_state)
+    end)
+  end)
+end
+
 --- Re-render the results table for `buf_state`, respecting the current page and visible columns.
 --- @param buf_state table
 render_table = function(buf_state)
   local page_size    = config.options.results.page_size
   local rows_ret     = buf_state.rows_returned or #buf_state.raw_rows
-  local rows_tot     = buf_state.rows_total    or rows_ret
+  local rows_tot     = buf_state.rows_total
   local total_pages  = math.max(1, math.ceil(rows_ret / page_size))
   buf_state.page = math.max(1, math.min(buf_state.page, total_pages))
 
@@ -1253,7 +1312,8 @@ render_table = function(buf_state)
     math.floor(vim.o.columns / 2))
   buf_state.table_data = tbl
 
-  local label = rows_label(rows_ret, rows_tot, buf_state.page, page_size)
+  local label = rows_label(rows_ret, rows_tot, buf_state.page, page_size, buf_state.more ~= nil)
+  if buf_state.fetching then label = label .. "  ·  fetching more…" end
   if buf_state.duration_ms then
     label = label .. "  ·  " .. format_duration(buf_state.duration_ms)
   end
@@ -1632,6 +1692,9 @@ function M.set_conn_name(key, driver_label, src_bufnr, opts)
   -- query. `begin_batch` starts a fresh list when this run is a batch too.
   buf_state.segments      = {}
   buf_state.batch_total   = nil
+  -- The previous result's open rows: this run's execute closes them on the server.
+  buf_state.more          = nil
+  buf_state.fetching      = false
   -- An auto-refresh keeps the pane's host, which may be in another tab;
   -- resolving afresh would pick a window in the tab the user is in now.
   if not (opts.auto and buf_state.host and vim.api.nvim_win_is_valid(buf_state.host)) then
@@ -1688,20 +1751,21 @@ end
 --- @param columns       string[]
 --- @param rows          table[]
 --- @param rows_returned integer
---- @param rows_total    integer
+--- @param rows_total    integer|nil  nil when unknown
 --- @param duration_ms   number|nil
 --- @param sep_columns   table  set of column names with the separator toggled on
 --- @param sql           string  the statement text, for the batch header preview
 --- @param msgs          table[]|nil  ExecuteMessage objects from the response
+--- @param more          boolean|nil  true when the statement had rows past those sent
 --- @return table  segment
-local function build_segment(idx, total, columns, rows, rows_returned, rows_total, duration_ms, sep_columns, sql, msgs)
+local function build_segment(idx, total, columns, rows, rows_returned, rows_total, duration_ms, sep_columns, sql, msgs, more)
   local page_size = config.options.results.page_size
   local display   = { columns }
   for i = 1, math.min(rows_returned, page_size) do table.insert(display, rows[i]) end
   local sep   = sep_array_for(columns, sep_columns)
   local tbl   = table_fmt.from_structured_data(display, 1, sep, config.options.results.decimal_separator,
     math.floor(vim.o.columns / 2))
-  local label = rows_label(rows_returned, rows_total, 1, page_size)
+  local label = rows_label(rows_returned, rows_total, 1, page_size, more)
   if duration_ms then label = label .. "  ·  " .. format_duration(duration_ms) end
   local content = { label, "" }
   local msg_lines, msg_rules = messages.render_block(msgs)
@@ -1723,7 +1787,7 @@ local function build_segment(idx, total, columns, rows, rows_returned, rows_tota
     header = make_header(idx, total, sql), lines = content, hl_rules = rules, tbl = tbl,
     idx = idx, total = total, columns = columns, rows = rows,
     rows_returned = rows_returned, rows_total = rows_total, duration_ms = duration_ms, sql = sql,
-    messages = msgs,
+    messages = msgs, more = more,
   }
 end
 
@@ -1735,7 +1799,7 @@ local function rebuild_segments(buf_state)
   for i, seg in ipairs(buf_state.segments) do
     if seg.tbl then
       buf_state.segments[i] = build_segment(seg.idx, seg.total, seg.columns, seg.rows,
-        seg.rows_returned, seg.rows_total, seg.duration_ms, buf_state.sep_columns, seg.sql, seg.messages)
+        seg.rows_returned, seg.rows_total, seg.duration_ms, buf_state.sep_columns, seg.sql, seg.messages, seg.more)
     end
   end
 end
@@ -1792,11 +1856,12 @@ end
 --- @param duration_ms   number|nil
 --- @param sql           string  the statement text, for the batch header preview
 --- @param msgs          table[]|nil  ExecuteMessage objects from the response
-function M.append_batch_result(idx, total, columns, rows, rows_returned, rows_total, duration_ms, sql, msgs)
+--- @param more          boolean|nil  true when the statement had rows past those sent
+function M.append_batch_result(idx, total, columns, rows, rows_returned, rows_total, duration_ms, sql, msgs, more)
   local buf_state = active_buf_state()
   rows_returned = rows_returned or #rows
-  rows_total    = rows_total    or rows_returned
-  table.insert(buf_state.segments, build_segment(idx, total, columns, rows, rows_returned, rows_total, duration_ms, buf_state.sep_columns, sql, msgs))
+  if not more then rows_total = rows_total or rows_returned end
+  table.insert(buf_state.segments, build_segment(idx, total, columns, rows, rows_returned, rows_total, duration_ms, buf_state.sep_columns, sql, msgs, more))
   render_segments(buf_state)
 end
 
@@ -1827,7 +1892,9 @@ end
 --- @param rows_total    integer|nil
 --- @param duration_ms   number|nil
 --- @param msgs          table[]|nil  ExecuteMessage objects from the response
-function M.show_results(columns, rows, rows_returned, rows_total, duration_ms, msgs)
+--- @param more          { conn_id: string, result_id: string }|nil  the open result
+---   holding the rows past `rows`, which `]` fetches; nil when `rows` is all of it
+function M.show_results(columns, rows, rows_returned, rows_total, duration_ms, msgs, more)
   local buf_state = active_buf_state()
   stop_loading(buf_state)
   if not buf_state.raw_columns or not same_columns(buf_state.raw_columns, columns) then
@@ -1839,7 +1906,9 @@ function M.show_results(columns, rows, rows_returned, rows_total, duration_ms, m
   buf_state.raw_columns    = columns
   buf_state.raw_rows       = rows
   buf_state.rows_returned  = rows_returned or #rows
-  buf_state.rows_total     = rows_total    or buf_state.rows_returned
+  buf_state.more           = more
+  buf_state.fetching       = false
+  buf_state.rows_total     = rows_total or (not more and buf_state.rows_returned) or nil
   buf_state.duration_ms    = duration_ms
   buf_state.messages       = msgs
   -- An auto-refresh stays on the page the user is reading, as far as it still exists.
@@ -1864,6 +1933,7 @@ function M.show_rows_affected(n, verb, duration_ms, msgs)
   local buf_state = active_buf_state()
   stop_loading(buf_state)
   buf_state.table_data = nil
+  buf_state.more       = nil
   ensure_win(buf_state)
   local msg = rows_affected_msg(n, verb)
   if duration_ms then msg = msg .. "  ·  " .. format_duration(duration_ms) end
@@ -1915,6 +1985,7 @@ function M.show_error(msg)
   local buf_state    = active_buf_state()
   stop_loading(buf_state)
   buf_state.table_data = nil
+  buf_state.more       = nil
   ensure_win(buf_state)
   local lines = vim.split(msg, "\n", { plain = true })
   lines[1]    = "Error: " .. lines[1]
@@ -1931,6 +2002,7 @@ function M.show_message(msg)
   local buf_state = active_buf_state()
   stop_loading(buf_state)
   buf_state.table_data = nil
+  buf_state.more       = nil
   ensure_win(buf_state)
   buf_state.buffer:set_content({ msg })
   buf_state.buffer:apply_highlight({})
