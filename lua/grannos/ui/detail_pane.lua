@@ -167,6 +167,19 @@ local function draw_scrollbar(win, buf, win_height)
   end
 end
 
+--- Whether `label` contains every whitespace-separated word of `text`, in any
+--- order and anywhere in it, ignoring case. Words are plain text, not patterns.
+--- @param label string
+--- @param text  string
+--- @return boolean
+function M.words_match(label, text)
+  local haystack = label:lower()
+  for word in text:lower():gmatch("%S+") do
+    if not haystack:find(word, 1, true) then return false end
+  end
+  return true
+end
+
 --- Build the search-input + filtered-list left pane shared by browsing floats: a
 --- one-line search box stitched above a scrollable, cursorline-highlighted list.
 --- The caller supplies the item set and is notified whenever the selected item
@@ -183,7 +196,7 @@ end
 ---   .list_height integer                   height of the list window
 ---   .get_label   fn(item)→string           label shown for each row
 ---   .matches     fn(item, text)→boolean|nil   filter predicate; text is trimmed and
----                non-empty. Defaults to a case-insensitive substring match on get_label.
+---                non-empty. Defaults to M.words_match on get_label.
 ---   .get_row_hl  fn(item)→string|nil|nil   optional highlight group applied to a row
 ---   .empty_msg   fn(text)→string|nil       message shown when filtering yields no rows
 ---                (default: "(no matches)")
@@ -202,8 +215,7 @@ function M.open_search_list(opts)
 
   local items       = opts.items
   local matches     = opts.matches or function(item, text)
-    local ok, m = pcall(vim.fn.match, opts.get_label(item), "\\c" .. text)
-    return ok and m >= 0
+    return M.words_match(opts.get_label(item), text)
   end
   local empty_msg = opts.empty_msg or function() return "(no matches)" end
 

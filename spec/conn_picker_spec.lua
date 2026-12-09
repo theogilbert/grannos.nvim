@@ -78,6 +78,27 @@ describe("ui.conn_picker", function()
     assert.same({ "    prod/gamma  (PostgreSQL)" }, list_lines())
   end)
 
+  it("matches rows containing every space-separated word in any order", function()
+    open()
+    type_filter("postgres gam")
+
+    assert.same({ "    prod/gamma  (PostgreSQL)" }, list_lines())
+  end)
+
+  it("hides rows missing one of the words", function()
+    open()
+    type_filter("alpha beta")
+
+    assert.same({ "(no matching connection)" }, vim.tbl_map(vim.trim, list_lines()))
+  end)
+
+  it("treats search words as plain text rather than patterns", function()
+    open()
+    type_filter("prod/b")
+
+    assert.same({ "  ● prod/beta  (PostgreSQL)" }, list_lines())
+  end)
+
   it("<CR> selects the highlighted row and closes the float", function()
     vim.cmd("new")
     local origin = vim.api.nvim_get_current_win()
